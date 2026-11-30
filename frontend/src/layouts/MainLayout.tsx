@@ -5,6 +5,14 @@ import { useAuth } from '../context/AuthContext'
 const AMBIENT_BANNER_IMAGE =
   'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1400&q=60'
 
+function getInitials(name?: string) {
+  if (!name) return 'U'
+  const parts = name.trim().split(/\s+/).filter(Boolean)
+  if (parts.length === 0) return 'U'
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return `${parts[0][0] ?? ''}${parts[parts.length - 1][0] ?? ''}`.toUpperCase()
+}
+
 export default function MainLayout({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
@@ -27,6 +35,9 @@ export default function MainLayout({ children }: { children: ReactNode }) {
         : 'text-[#EEE9DF] hover:bg-[#EEE9DF] hover:text-[#1B2632]'
     }`
   }
+
+  const isProfileActive = pathname.startsWith('/profile')
+  const userInitials = getInitials(user?.full_name)
 
   return (
     <div className="relative min-h-screen overflow-x-hidden bg-[#1B2632] text-[#EEE9DF]">
@@ -132,9 +143,28 @@ export default function MainLayout({ children }: { children: ReactNode }) {
             <div className="ml-2 flex items-center gap-2.5">
               {user ? (
                 <>
-                  <span className="hidden rounded-xl border border-[#C9C1B1]/20 bg-[#2C3B4D]/80 px-3 py-1.5 text-xs text-[#C9C1B1] lg:inline-block">
-                    <strong className="text-[#EEE9DF]">{user.full_name}</strong>
-                  </span>
+                  {/* Nút Profile gộp chung Avatar chữ viết tắt + Tên user */}
+                  <Link
+                    to="/profile"
+                    title="Xem và chỉnh sửa hồ sơ cá nhân"
+                    className={`group/profile flex items-center gap-2.5 rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-all duration-300 ease-in-out ${
+                      isProfileActive
+                        ? 'border-[#FFB162] bg-[#FFB162] text-[#1B2632] shadow-sm hover:border-[#EEE9DF] hover:bg-[#EEE9DF] hover:text-[#1B2632]'
+                        : 'border-[#C9C1B1]/25 bg-[#2C3B4D]/85 text-[#EEE9DF] hover:border-[#EEE9DF] hover:bg-[#EEE9DF] hover:text-[#1B2632]'
+                    }`}
+                  >
+                    <span
+                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-[10px] font-extrabold transition-all duration-300 ease-in-out ${
+                        isProfileActive
+                          ? 'bg-[#1B2632] text-[#FFB162]'
+                          : 'bg-[#FFB162] text-[#1B2632] group-hover/profile:bg-[#1B2632] group-hover/profile:text-[#FFB162]'
+                      }`}
+                    >
+                      {userInitials}
+                    </span>
+                    <span className="max-w-36 truncate">{user.full_name}</span>
+                  </Link>
+
                   <button
                     type="button"
                     onClick={handleLogout}
@@ -226,6 +256,22 @@ export default function MainLayout({ children }: { children: ReactNode }) {
                     className="rounded-xl px-3.5 py-2.5 font-medium text-[#EEE9DF] transition-all duration-300 ease-in-out hover:bg-[#EEE9DF] hover:text-[#1B2632]"
                   >
                     Hợp đồng
+                  </Link>
+
+                  {/* Nút Profile gộp chung Avatar chữ viết tắt + Tên user trên mobile */}
+                  <Link
+                    to="/profile"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className={`flex items-center gap-3 rounded-xl border px-3.5 py-2.5 text-xs font-bold transition-all duration-300 ease-in-out ${
+                      isProfileActive
+                        ? 'border-[#FFB162] bg-[#FFB162] text-[#1B2632]'
+                        : 'border-[#C9C1B1]/20 bg-[#2C3B4D] text-[#EEE9DF] hover:border-[#EEE9DF] hover:bg-[#EEE9DF] hover:text-[#1B2632]'
+                    }`}
+                  >
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#FFB162] text-[11px] font-extrabold text-[#1B2632]">
+                      {userInitials}
+                    </span>
+                    <span className="truncate">{user.full_name}</span>
                   </Link>
                 </>
               )}

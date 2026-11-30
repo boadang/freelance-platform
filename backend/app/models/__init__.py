@@ -4,6 +4,7 @@ from app.models.project import Project, ProjectStatus
 from app.models.proposal import Proposal, ProposalStatus
 from app.models.review import Review
 from app.models.user import User, UserRole
+from app.models.password_otp import PasswordChangeOTP
 
 __all__ = [
     "Contract",
@@ -17,4 +18,5 @@ __all__ = [
     "Review",
     "User",
     "UserRole",
+    "PasswordChangeOTP",
 ]

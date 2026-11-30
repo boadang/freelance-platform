@@ -8,7 +8,7 @@ interface AuthContextType {
   user: User | null
   token: string | null
   isLoading: boolean
-  login: (email: string, password: string) => Promise<void>
+  login: (credentials: { email: string; password: string }) => Promise<void>
   register: (payload: {
     email: string
     password: string
@@ -16,6 +16,7 @@ interface AuthContextType {
     role: UserRole
   }) => Promise<void>
   logout: () => void
+  refreshUser: () => Promise<void>
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined)
@@ -43,10 +44,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .finally(() => setIsLoading(false))
   }, [token])
 
-  const login = async (email: string, password: string) => {
+  const login = async (credentials: { email: string; password: string }) => {
     const res = await apiRequest<TokenResponse>('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({
+        email: credentials.email.trim(),
+        password: credentials.password,
+      }),
     })
     localStorage.setItem(TOKEN_KEY, res.access_token)
     setToken(res.access_token)
@@ -63,7 +67,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       method: 'POST',
       body: JSON.stringify(payload),
     })
-    await login(payload.email, payload.password)
+    await login({ email: payload.email, password: payload.password })
   }
 
   const logout = () => {
@@ -72,8 +76,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null)
   }
 
+  const refreshUser = async () => {
+    if (!token) return
+    const me = await apiRequest<User>('/users/me', {}, token)
+    setUser(me)
+  }
+
   return (
-    <AuthContext.Provider value={{ user, token, isLoading, login, register, logout }}>
+    <AuthContext.Provider
+      value={{ user, token, isLoading, login, register, logout, refreshUser }}
+    >
       {children}
     </AuthContext.Provider>
   )

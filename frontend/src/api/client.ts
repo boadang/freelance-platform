@@ -1,19 +1,33 @@
 const API_BASE_URL = 'http://127.0.0.1:8000/api/v1'
 
-function extractErrorMessage(data: unknown, status: number): string {
-  if (data && typeof data === 'object' && 'detail' in data) {
-    const detail = (data as { detail: unknown }).detail
-    if (typeof detail === 'string') {
-      return detail
-    }
-    if (Array.isArray(detail) && detail.length > 0) {
-      const first = detail[0] as { msg?: string }
-      if (first?.msg) {
-        // Pydantic v2 thường có tiền tố "Value error, " trước thông báo của field_validator
-        return first.msg.replace(/^Value error,\s*/i, '')
-      }
+function extractErrorMessage(detail: unknown, status: number): string {
+  if (typeof detail === 'string' && detail.trim()) {
+    return detail
+  }
+
+  if (Array.isArray(detail) && detail.length > 0) {
+    const formatted = detail
+      .map((item) => {
+        if (typeof item === 'string') return item
+        if (item && typeof item === 'object') {
+          const loc = Array.isArray((item as { loc?: unknown[] }).loc)
+            ? (item as { loc: unknown[] }).loc.filter((part) => part !== 'body').join('.')
+            : ''
+          const msg =
+            typeof (item as { msg?: unknown }).msg === 'string'
+              ? (item as { msg: string }).msg
+              : 'Dữ liệu không hợp lệ'
+          return loc ? `${loc}: ${msg}` : msg
+        }
+        return null
+      })
+      .filter(Boolean)
+
+    if (formatted.length > 0) {
+      return formatted.join(' • ')
     }
   }
+
   return `Lỗi hệ thống (${status})`
 }
 
@@ -31,20 +45,16 @@ export async function apiRequest<T>(
     headers.Authorization = `Bearer ${token}`
   }
 
-  let response: Response
-  try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
-      ...options,
-      headers,
-    })
-  } catch {
-    throw new Error('Không thể kết nối tới máy chủ. Vui lòng kiểm tra lại kết nối mạng.')
-  }
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
+    headers,
+  })
 
   const data = await response.json().catch(() => null)
 
   if (!response.ok) {
-    throw new Error(extractErrorMessage(data, response.status))
+    const message = extractErrorMessage(data?.detail, response.status)
+    throw new Error(message)
   }
 
   return data as T

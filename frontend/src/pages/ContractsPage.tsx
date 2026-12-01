@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Navigate } from 'react-router-dom'
+import { Link, Navigate } from 'react-router-dom'
 import { apiRequest } from '../api/client'
 import StatusBadge from '../components/StatusBadge'
 import { useAuth } from '../context/AuthContext'
@@ -8,6 +8,12 @@ import type { Contract, Review } from '../types/marketplace'
 
 const CONTRACTS_BANNER_IMAGE =
   'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1400&q=60'
+
+interface EnrichedReview extends Review {
+  reviewer_name?: string | null
+  reviewer_role?: string | null
+  reviewer_avatar?: string | null
+}
 
 function ContractsSkeleton() {
   return (
@@ -22,7 +28,7 @@ function ContractsSkeleton() {
 export default function ContractsPage() {
   const { user, token, isLoading } = useAuth()
   const [contracts, setContracts] = useState<Contract[]>([])
-  const [reviewsByContract, setReviewsByContract] = useState<Record<number, Review[]>>({})
+  const [reviewsByContract, setReviewsByContract] = useState<Record<number, EnrichedReview[]>>({})
   const [loadingContracts, setLoadingContracts] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [info, setInfo] = useState<string | null>(null)
@@ -49,7 +55,7 @@ export default function ContractsPage() {
 
       const reviewEntries = await Promise.all(
         data.map(async (c) => {
-          const revs = await apiRequest<Review[]>(`/contracts/${c.id}/reviews`, {}, token)
+          const revs = await apiRequest<EnrichedReview[]>(`/contracts/${c.id}/reviews`, {}, token)
           return [c.id, revs] as const
         })
       )
@@ -129,18 +135,6 @@ export default function ContractsPage() {
     }
   }
 
-  const handleApproveMilestone = async (milestoneId: number) => {
-    setError(null)
-    setInfo(null)
-    try {
-      await apiRequest(`/milestones/${milestoneId}/approve`, { method: 'POST' }, token)
-      setInfo('Đã duyệt milestone!')
-      await loadContracts()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Duyệt milestone thất bại')
-    }
-  }
-
   const handleCreateReview = async (e: FormEvent, contractId: number) => {
     e.preventDefault()
     setError(null)
@@ -198,7 +192,7 @@ export default function ContractsPage() {
               </h1>
               <p className="text-xs leading-relaxed text-[#C9C1B1] sm:text-sm">
                 {isClient
-                  ? 'Khởi tạo các cột mốc công việc theo giá trị hợp đồng, duyệt bàn giao từ freelancer và gửi đánh giá khi hoàn tất.'
+                  ? 'Khởi tạo các cột mốc công việc theo giá trị hợp đồng, thanh toán MoMo để duyệt bàn giao từ freelancer và gửi đánh giá khi hoàn tất.'
                   : 'Theo dõi các hợp đồng đang thực hiện, nộp kết quả kèm ghi chú cho từng milestone và đánh giá sau dự án.'}
               </p>
             </div>
@@ -292,7 +286,7 @@ export default function ContractsPage() {
                     </div>
                   </div>
 
-                  {/* Danh sách Milestones (hover đảo màu đối lập) */}
+                  {/* Danh sách Milestones */}
                   <div className="space-y-3">
                     <h3 className="text-sm font-bold uppercase tracking-wider text-[#EEE9DF]">
                       Milestones ({totalMs})
@@ -362,13 +356,13 @@ export default function ContractsPage() {
                               )}
 
                             {user.role === 'client' && ms.status === 'submitted' && (
-                              <button
-                                type="button"
-                                onClick={() => handleApproveMilestone(ms.id)}
+                              <Link
+                                to={`/contracts/${contract.id}/milestones/${ms.id}/pay`}
+                                state={{ contract, milestone: ms }}
                                 className="rounded-xl border border-[#FFB162] bg-[#FFB162] px-4 py-2 text-xs font-bold text-[#1B2632] shadow-sm transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:border-[#1B2632] hover:bg-[#1B2632] hover:text-[#FFB162]"
                               >
-                                Duyệt &amp; thanh toán
-                              </button>
+                                Duyệt &amp; thanh toán MoMo →
+                              </Link>
                             )}
                           </div>
                         ))}
@@ -431,16 +425,59 @@ export default function ContractsPage() {
                         Đánh giá sau dự án
                       </h3>
 
-                      {(reviewsByContract[contract.id] || []).map((rev) => (
-                        <div
-                          key={rev.id}
-                          className="rounded-2xl border border-[#FFB162]/30 bg-[#1B2632] p-4 text-xs text-[#EEE9DF]"
-                        >
-                          <strong className="text-[#FFB162]">User #{rev.reviewer_id}</strong> đánh
-                          giá <strong className="text-[#EEE9DF]">{rev.rating}/5 ★</strong>:{' '}
-                          <span className="text-[#C9C1B1]">{rev.comment}</span>
-                        </div>
-                      ))}
+                      <div className="space-y-3">
+                        {(reviewsByContract[contract.id] || []).map((rev) => {
+                          const displayName = rev.reviewer_name || `Người dùng #${rev.reviewer_id}`
+                          const initials = displayName
+                            .split(' ')
+                            .filter(Boolean)
+                            .slice(-2)
+                            .map((part) => part[0]?.toUpperCase())
+                            .join('')
+
+                          return (
+                            <div
+                              key={rev.id}
+                              className="flex items-start gap-4 rounded-2xl border border-[#C9C1B1]/20 bg-[#1B2632] p-4"
+                            >
+                              {rev.reviewer_avatar ? (
+                                <img
+                                  src={rev.reviewer_avatar}
+                                  alt={displayName}
+                                  className="h-11 w-11 shrink-0 rounded-full border border-[#FFB162]/50 object-cover"
+                                />
+                              ) : (
+                                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[#FFB162]/50 bg-[#2C3B4D] text-sm font-extrabold text-[#FFB162]">
+                                  {initials || 'U'}
+                                </div>
+                              )}
+
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <p className="text-sm font-bold text-[#EEE9DF]">{displayName}</p>
+                                    {rev.reviewer_role && (
+                                      <span className="rounded-full border border-[#FFB162]/30 bg-[#2C3B4D] px-2 py-0.5 text-[10px] font-semibold uppercase text-[#FFB162]">
+                                        {rev.reviewer_role}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1.5 text-xs font-bold text-[#FFB162]">
+                                    <span>
+                                      {'★'.repeat(rev.rating)}
+                                      {'☆'.repeat(Math.max(0, 5 - rev.rating))}
+                                    </span>
+                                    <span className="text-[#C9C1B1]">({rev.rating}/5)</span>
+                                  </div>
+                                </div>
+                                <p className="text-xs leading-relaxed text-[#C9C1B1] sm:text-sm">
+                                  {rev.comment}
+                                </p>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
 
                       <form
                         onSubmit={(e) => handleCreateReview(e, contract.id)}

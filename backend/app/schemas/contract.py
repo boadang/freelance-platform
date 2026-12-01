@@ -56,3 +56,6 @@ class ReviewResponse(BaseModel):
     rating: int
     comment: str
     created_at: datetime
+    reviewer_name: str | None = None
+    reviewer_role: str | None = None
+    reviewer_avatar: str | None = None

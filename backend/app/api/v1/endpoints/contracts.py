@@ -222,7 +222,7 @@ def create_review(
     db.add(review)
     db.commit()
     db.refresh(review)
-    return review
+    return _serialize_review(db, review)
 
 
 @router.get("/contracts/{contract_id}/reviews", response_model=list[ReviewResponse])
@@ -232,9 +232,31 @@ def list_contract_reviews(
     current_user: User = Depends(get_current_user),
 ):
     _get_authorized_contract(db, contract_id, current_user)
-    return (
+    reviews = (
         db.query(Review)
         .filter(Review.contract_id == contract_id)
         .order_by(Review.created_at.desc())
         .all()
+    )
+    return [_serialize_review(db, r) for r in reviews]
+
+def _serialize_review(db: Session, review: Review) -> ReviewResponse:
+    reviewer = db.query(User).filter(User.id == review.reviewer_id).first()
+    avatar = None
+    if reviewer:
+        avatar = getattr(reviewer, "avatar_url", None) or getattr(reviewer, "website_url", None) or None
+
+    return ReviewResponse(
+        id=review.id,
+        contract_id=review.contract_id,
+        reviewer_id=review.reviewer_id,
+        reviewee_id=review.reviewee_id,
+        rating=review.rating,
+        comment=review.comment,
+        created_at=review.created_at,
+        reviewer_name=reviewer.full_name if reviewer else f"User #{review.reviewer_id}",
+        reviewer_role=reviewer.role.value if reviewer and getattr(reviewer.role, "value", None) else (
+            str(reviewer.role) if reviewer else None
+        ),
+        reviewer_avatar=avatar,
     )

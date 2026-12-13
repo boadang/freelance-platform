@@ -4,6 +4,7 @@ from app.api.deps import get_current_user, require_roles
 from app.core.database import get_db
 from app.models.project import Project, ProjectStatus
 from app.models.user import User, UserRole
+from app.models.notification import Notification
 from app.schemas.project import ProjectCreate, ProjectResponse
 
 router = APIRouter(prefix="/projects", tags=["Projects"])
@@ -25,6 +26,24 @@ def create_project(
         status=ProjectStatus.OPEN,
     )
     db.add(project)
+    db.flush()  # Lấy project.id trước khi tạo thông báo
+
+    short_desc = project.description[:90] + ("..." if len(project.description) > 90 else "")
+    freelancers = (
+        db.query(User)
+        .filter(User.role == UserRole.FREELANCER, User.is_active.is_(True))
+        .all()
+    )
+    for fl in freelancers:
+        db.add(
+            Notification(
+                recipient_id=fl.id,
+                title=f"Dự án mới: {project.title}",
+                message=f"Ngân sách {project.budget_min:g} - {project.budget_max:g} • {short_desc}",
+                link=f"/projects/{project.id}",
+            )
+        )
+
     db.commit()
     db.refresh(project)
     return project

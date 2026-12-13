@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
+import NotificationBell from '../components/NotificationBell'
 import { useAuth } from '../context/AuthContext'
+import FloatingChatWidget from '../components/FloatingChatWidget'
 
 const AMBIENT_BANNER_IMAGE =
   'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1400&q=60'
@@ -140,6 +142,9 @@ export default function MainLayout({ children }: { children: ReactNode }) {
               </>
             )}
 
+            {/* Chuông thông báo trên Desktop */}
+            {user && <NotificationBell />}
+
             <div className="ml-2 flex items-center gap-2.5">
               {user ? (
                 <>
@@ -192,16 +197,19 @@ export default function MainLayout({ children }: { children: ReactNode }) {
             </div>
           </nav>
 
-          {/* Mobile menu button on narrow viewports */}
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen((prev) => !prev)}
-            aria-expanded={mobileMenuOpen}
-            aria-label="Mở hoặc đóng menu điều hướng"
-            className="rounded-xl border border-[#C9C1B1]/35 bg-[#2C3B4D]/85 px-3.5 py-2 text-xs font-bold text-[#EEE9DF] transition-all duration-300 ease-in-out hover:border-[#EEE9DF] hover:bg-[#EEE9DF] hover:text-[#1B2632] md:hidden"
-          >
-            {mobileMenuOpen ? 'Đóng ✕' : 'Menu ☰'}
-          </button>
+          {/* Mobile chuông thông báo + menu button on narrow viewports */}
+          <div className="flex items-center gap-2 md:hidden">
+            {user && <NotificationBell />}
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((prev) => !prev)}
+              aria-expanded={mobileMenuOpen}
+              aria-label="Mở hoặc đóng menu điều hướng"
+              className="rounded-xl border border-[#C9C1B1]/35 bg-[#2C3B4D]/85 px-3.5 py-2 text-xs font-bold text-[#EEE9DF] transition-all duration-300 ease-in-out hover:border-[#EEE9DF] hover:bg-[#EEE9DF] hover:text-[#1B2632]"
+            >
+              {mobileMenuOpen ? 'Đóng ✕' : 'Menu ☰'}
+            </button>
+          </div>
         </div>
 
         {/* Mobile collapsed menu preserving reading order */}
@@ -315,6 +323,8 @@ export default function MainLayout({ children }: { children: ReactNode }) {
           {children}
         </div>
       </main>
+
+      <FloatingChatWidget />
     </div>
   )
 }

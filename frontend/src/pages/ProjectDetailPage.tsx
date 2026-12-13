@@ -2,7 +2,9 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Link, Navigate, useParams } from 'react-router-dom'
 import { apiRequest } from '../api/client'
 import StatusBadge from '../components/StatusBadge'
+import UserAvatarBadge from '../components/UserAvatarBadge'
 import { useAuth } from '../context/AuthContext'
+import { useChat } from '../context/ChatContext'
 import MainLayout from '../layouts/MainLayout'
 import type { Project, Proposal } from '../types/marketplace'
 
@@ -19,6 +21,8 @@ function ProjectDetailSkeleton() {
 export default function ProjectDetailPage() {
   const { id } = useParams()
   const { user, token, isLoading } = useAuth()
+  const { openProjectChat } = useChat()
+
   const [project, setProject] = useState<Project | null>(null)
   const [proposals, setProposals] = useState<Proposal[]>([])
   const [loadingDetail, setLoadingDetail] = useState(true)
@@ -113,6 +117,7 @@ export default function ProjectDetailPage() {
   }
 
   const isProjectOwner = user.role === 'client' && project?.client_id === user.id
+  const acceptedProposal = proposals.find((p) => p.status === 'accepted')
 
   return (
     <MainLayout>
@@ -162,37 +167,79 @@ export default function ProjectDetailPage() {
           <>
             {/* Thông tin chi tiết dự án */}
             {project && (
-              <section className="group rounded-3xl border border-[#C9C1B1]/20 bg-[#2C3B4D] p-7 shadow-2xl transition-all duration-300 ease-in-out hover:border-[#EEE9DF] hover:bg-[#EEE9DF] md:p-9">
+              <section className="rounded-3xl border border-[#C9C1B1]/20 bg-[#2C3B4D] p-7 shadow-2xl md:p-9">
                 <div className="flex flex-wrap items-start justify-between gap-4">
-                  <div className="space-y-1">
-                    <span className="text-xs font-bold uppercase tracking-wider text-[#FFB162] transition-colors duration-300 ease-in-out group-hover:text-[#A35139]">
-                      Dự án #{project.id} • Client #{project.client_id}
+                  <div className="space-y-2">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#FFB162]">
+                      Dự án #{project.id}
                     </span>
-                    <h1 className="text-2xl font-extrabold tracking-tight text-[#EEE9DF] transition-colors duration-300 ease-in-out group-hover:text-[#1B2632] sm:text-3xl">
+                    <h1 className="text-2xl font-extrabold tracking-tight text-[#EEE9DF] sm:text-3xl">
                       {project.title}
                     </h1>
+
+                    {/* Avatar tròn + Tên người đăng tuyển, bấm vào mở /profile/:client_id */}
+                    <div className="pt-1">
+                      <UserAvatarBadge
+                        userId={project.client_id}
+                        fallbackLabel={`Client #${project.client_id}`}
+                        subtitle="Người đăng tuyển • Nhấn để xem hồ sơ"
+                        size="md"
+                      />
+                    </div>
                   </div>
 
-                  <div className="rounded-full transition-colors duration-300 ease-in-out group-hover:bg-[#1B2632]">
+                  <div className="flex flex-wrap items-center gap-3">
+                    {user.id !== project.client_id && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openProjectChat({
+                            projectId: project.id,
+                            peerId: project.client_id,
+                            peerLabel: `Client #${project.client_id}`,
+                          })
+                        }
+                        className="rounded-xl border border-[#FFB162] bg-[#1B2632] px-3.5 py-2 text-xs font-bold text-[#FFB162] transition-all duration-300 ease-in-out hover:bg-[#FFB162] hover:text-[#1B2632]"
+                      >
+                        💬 Nhắn tin dự án
+                      </button>
+                    )}
+
+                    {isProjectOwner && acceptedProposal && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openProjectChat({
+                            projectId: project.id,
+                            peerId: acceptedProposal.freelancer_id,
+                            peerLabel: `Freelancer #${acceptedProposal.freelancer_id}`,
+                          })
+                        }
+                        className="rounded-xl border border-[#FFB162] bg-[#1B2632] px-3.5 py-2 text-xs font-bold text-[#FFB162] transition-all duration-300 ease-in-out hover:bg-[#FFB162] hover:text-[#1B2632]"
+                      >
+                        💬 Chat với Freelancer nhận job
+                      </button>
+                    )}
+
                     <StatusBadge status={project.status} />
                   </div>
                 </div>
 
-                <p className="mt-5 whitespace-pre-line text-sm leading-relaxed text-[#C9C1B1] transition-colors duration-300 ease-in-out group-hover:text-[#2C3B4D]">
+                <p className="mt-5 whitespace-pre-line text-sm leading-relaxed text-[#C9C1B1]">
                   {project.description}
                 </p>
 
-                <div className="mt-6 flex flex-wrap gap-6 border-t border-[#C9C1B1]/15 pt-5 text-xs text-[#C9C1B1] transition-colors duration-300 ease-in-out group-hover:border-[#2C3B4D]/20 group-hover:text-[#2C3B4D] sm:text-sm">
+                <div className="mt-6 flex flex-wrap gap-6 border-t border-[#C9C1B1]/15 pt-5 text-xs text-[#C9C1B1] sm:text-sm">
                   <span>
                     Ngân sách:{' '}
-                    <strong className="font-extrabold text-[#FFB162] transition-colors duration-300 ease-in-out group-hover:text-[#A35139]">
+                    <strong className="font-extrabold text-[#FFB162]">
                       {Number(project.budget_min).toLocaleString()} –{' '}
                       {Number(project.budget_max).toLocaleString()}
                     </strong>
                   </span>
                   <span>
                     Kỹ năng:{' '}
-                    <strong className="font-bold text-[#EEE9DF] transition-colors duration-300 ease-in-out group-hover:text-[#1B2632]">
+                    <strong className="font-bold text-[#EEE9DF]">
                       {project.skills_required || 'Không ghi cụ thể'}
                     </strong>
                   </span>
@@ -294,39 +341,64 @@ export default function ProjectDetailPage() {
                   {proposals.map((prop) => (
                     <div
                       key={prop.id}
-                      className="group flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#C9C1B1]/15 bg-[#1B2632] p-5 transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:border-[#EEE9DF] hover:bg-[#EEE9DF] hover:shadow-xl"
+                      className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[#C9C1B1]/15 bg-[#1B2632] p-5 transition-all duration-300 ease-in-out hover:border-[#C9C1B1]/35"
                     >
-                      <div className="max-w-3xl space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2.5">
-                          <p className="text-sm font-extrabold text-[#EEE9DF] transition-colors duration-300 ease-in-out group-hover:text-[#1B2632]">
-                            Freelancer #{prop.freelancer_id}
-                          </p>
-                          <span className="text-xs font-bold text-[#FFB162] transition-colors duration-300 ease-in-out group-hover:text-[#A35139]">
+                      <div className="max-w-3xl space-y-2">
+                        <div className="flex flex-wrap items-center gap-3">
+                          {/* Avatar tròn + Tên freelancer, bấm vào mở /profile/:freelancer_id */}
+                          <UserAvatarBadge
+                            userId={prop.freelancer_id}
+                            fallbackLabel={`Freelancer #${prop.freelancer_id}`}
+                            subtitle={
+                              prop.status === 'accepted'
+                                ? 'Freelancer nhận job'
+                                : 'Ứng viên chào giá'
+                            }
+                          />
+
+                          <span className="text-xs font-bold text-[#FFB162]">
                             Giá: {Number(prop.proposed_amount).toLocaleString()} •{' '}
                             {prop.estimated_days} ngày
                           </span>
-                          <div className="rounded-full transition-colors duration-300 ease-in-out group-hover:bg-[#1B2632]">
-                            <StatusBadge status={prop.status} />
-                          </div>
+
+                          <StatusBadge status={prop.status} />
                         </div>
 
-                        <p className="text-xs leading-relaxed text-[#C9C1B1] transition-colors duration-300 ease-in-out group-hover:text-[#2C3B4D] sm:text-sm">
+                        <p className="text-xs leading-relaxed text-[#C9C1B1] sm:text-sm">
                           {prop.cover_letter}
                         </p>
                       </div>
 
-                      {isProjectOwner &&
-                        prop.status === 'pending' &&
-                        project?.status === 'open' && (
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        {user.id !== prop.freelancer_id && project && (
                           <button
                             type="button"
-                            disabled={acceptingId === prop.id}
-                            onClick={() => handleAcceptProposal(prop.id)}
-                            className="rounded-xl border border-[#FFB162] bg-[#FFB162] px-4 py-2 text-xs font-bold text-[#1B2632] shadow-sm transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:border-[#1B2632] hover:bg-[#1B2632] hover:text-[#FFB162] disabled:opacity-60 sm:text-sm"
+                            onClick={() =>
+                              openProjectChat({
+                                projectId: project.id,
+                                peerId: prop.freelancer_id,
+                                peerLabel: `Freelancer #${prop.freelancer_id}`,
+                              })
+                            }
+                            className="rounded-xl border border-[#C9C1B1]/30 bg-[#2C3B4D] px-3.5 py-2 text-xs font-bold text-[#EEE9DF] transition-all duration-300 ease-in-out hover:border-[#FFB162] hover:bg-[#FFB162] hover:text-[#1B2632]"
                           >
-                            {acceptingId === prop.id ? 'Đang duyệt...' : 'Chấp nhận'}
+                            💬 Chat
                           </button>
                         )}
+
+                        {isProjectOwner &&
+                          prop.status === 'pending' &&
+                          project?.status === 'open' && (
+                            <button
+                              type="button"
+                              disabled={acceptingId === prop.id}
+                              onClick={() => handleAcceptProposal(prop.id)}
+                              className="rounded-xl border border-[#FFB162] bg-[#FFB162] px-4 py-2 text-xs font-bold text-[#1B2632] shadow-sm transition-all duration-300 ease-in-out hover:-translate-y-0.5 hover:border-[#EEE9DF] hover:bg-[#EEE9DF] hover:text-[#1B2632] disabled:opacity-60 sm:text-sm"
+                            >
+                              {acceptingId === prop.id ? 'Đang duyệt...' : 'Chấp nhận'}
+                            </button>
+                          )}
+                      </div>
                     </div>
                   ))}
                 </div>

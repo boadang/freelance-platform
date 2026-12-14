@@ -8,6 +8,7 @@ from app.core.database import get_db
 from app.models.project import Project
 from app.models.social import Friendship, FriendshipStatus, ProjectMessage
 from app.models.user import User
+from app.models.notification import Notification
 
 router = APIRouter(prefix="/social", tags=["Social & Project Chat"])
 
@@ -17,7 +18,7 @@ class FriendRequestCreate(BaseModel):
 
 
 class MessageCreate(BaseModel):
-    project_id: int
+    project_id: int | None = None
     receiver_id: int
     content: str = Field(min_length=1, max_length=2000)
 
@@ -34,6 +35,32 @@ def _find_friendship(db: Session, user_a: int, user_b: int) -> Friendship | None
         .first()
     )
 
+@router.get("/friends")
+def list_my_friends(
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    rows = (
+        db.query(Friendship)
+        .filter(
+            or_(
+                Friendship.requester_id == current_user.id,
+                Friendship.addressee_id == current_user.id,
+            )
+        )
+        .order_by(Friendship.created_at.desc())
+        .all()
+    )
+
+    return [
+        {
+            "id": r.id,
+            "requester_id": r.requester_id,
+            "addressee_id": r.addressee_id,
+            "status": r.status.value,
+        }
+        for r in rows
+    ]
 
 @router.get("/friends/status/{target_user_id}")
 def get_friendship_status(
@@ -83,6 +110,14 @@ def send_friend_request(
         status=FriendshipStatus.PENDING,
     )
     db.add(rel)
+    db.add(
+        Notification(
+            recipient_id=payload.target_user_id,
+            title="Lời mời kết bạn mới",
+            message=f"{current_user.full_name} đã gửi lời mời kết bạn cho bạn.",
+            link="/dashboard",
+        )
+    )
     db.commit()
     db.refresh(rel)
     return {"id": rel.id, "status": rel.status.value}
@@ -100,6 +135,14 @@ def accept_friend_request(
     if rel.addressee_id != current_user.id:
         raise HTTPException(status_code=403, detail="Chỉ người nhận lời mời mới có thể chấp nhận")
     rel.status = FriendshipStatus.ACCEPTED
+    db.add(
+        Notification(
+            recipient_id=rel.requester_id,
+            title="Lời mời kết bạn được chấp nhận",
+            message=f"{current_user.full_name} đã đồng ý kết bạn với bạn.",
+            link="/dashboard",
+        )
+    )
     db.commit()
     db.refresh(rel)
     return {"id": rel.id, "status": rel.status.value}
@@ -107,12 +150,18 @@ def accept_friend_request(
 
 @router.get("/messages")
 def list_project_messages(
-    project_id: int = Query(...),
+    project_id: int | None = Query(default=None),
     peer_id: int | None = Query(default=None),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    query = db.query(ProjectMessage).filter(ProjectMessage.project_id == project_id)
+    query = db.query(ProjectMessage)
+
+    if project_id is not None:
+        query = query.filter(ProjectMessage.project_id == project_id)
+    else:
+        query = query.filter(ProjectMessage.project_id.is_(None))
+
     if peer_id:
         query = query.filter(
             or_(
@@ -142,11 +191,24 @@ def send_project_message(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    project = db.query(Project).filter(Project.id == payload.project_id).first()
-    if not project:
-        raise HTTPException(status_code=404, detail="Không tìm thấy dự án")
     if payload.receiver_id == current_user.id:
         raise HTTPException(status_code=400, detail="Không thể tự gửi tin nhắn cho chính mình")
+
+    receiver = db.query(User).filter(User.id == payload.receiver_id).first()
+    if not receiver:
+        raise HTTPException(status_code=404, detail="Không tìm thấy người nhận")
+
+    if payload.project_id is not None:
+        project = db.query(Project).filter(Project.id == payload.project_id).first()
+        if not project:
+            raise HTTPException(status_code=404, detail="Không tìm thấy dự án")
+    else:
+        rel = _find_friendship(db, current_user.id, payload.receiver_id)
+        if not rel or rel.status != FriendshipStatus.ACCEPTED:
+            raise HTTPException(
+                status_code=403,
+                detail="Hai người cần kết bạn trước khi nhắn tin trực tiếp ngoài dự án",
+            )
 
     msg = ProjectMessage(
         project_id=payload.project_id,
@@ -154,7 +216,30 @@ def send_project_message(
         receiver_id=payload.receiver_id,
         content=payload.content.strip(),
     )
+
+    notif_title = (
+        f"Tin nhắn mới trong Dự án #{payload.project_id}"
+        if payload.project_id is not None
+        else "Tin nhắn mới từ bạn bè"
+    )
+    notif_link = (
+        f"/projects/{payload.project_id}"
+        if payload.project_id is not None
+        else "/dashboard"
+    )
+    short_content = payload.content.strip()[:100] + (
+        "..." if len(payload.content.strip()) > 100 else ""
+    )
+
     db.add(msg)
+    db.add(
+        Notification(
+            recipient_id=payload.receiver_id,
+            title=notif_title,
+            message=f"{current_user.full_name}: {short_content}",
+            link=notif_link,
+        )
+    )
     db.commit()
     db.refresh(msg)
     return msg

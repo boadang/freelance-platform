@@ -9,10 +9,13 @@ export default function FloatingChatWidget() {
     isOpen,
     setIsOpen,
     activeTarget,
+    openProjectChat,
     messages,
     loadingMessages,
     sending,
     sendMessage,
+    unreadMessages,
+    clearUnreadMessages,
     friends,
     sendFriendRequest,
     acceptFriendRequest,
@@ -31,6 +34,13 @@ export default function FloatingChatWidget() {
   const pendingIncomingCount = friends.filter(
     (f) => f.status === 'pending' && !f.is_requester
   ).length
+
+  const totalBadgeCount = unreadMessages + pendingIncomingCount
+
+  const handleExpand = () => {
+    setIsOpen(true)
+    clearUnreadMessages()
+  }
 
   const handleFriendBtn = async () => {
     if (!activeTarget || friendBusyId !== null) return
@@ -58,13 +68,13 @@ export default function FloatingChatWidget() {
     return (
       <button
         type="button"
-        onClick={() => setIsOpen(true)}
+        onClick={handleExpand}
         className="fixed bottom-5 right-5 z-50 flex items-center gap-2.5 rounded-full border border-[#FFB162] bg-[#1B2632] px-4 py-3 text-xs font-bold text-[#EEE9DF] shadow-2xl transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#FFB162] hover:text-[#1B2632]"
       >
         <span>💬 Chat &amp; Bạn bè</span>
-        {pendingIncomingCount > 0 && (
+        {totalBadgeCount > 0 && (
           <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-[#A35139] px-1.5 text-[11px] font-extrabold text-[#EEE9DF]">
-            {pendingIncomingCount}
+            {totalBadgeCount}
           </span>
         )}
       </button>
@@ -85,18 +95,23 @@ export default function FloatingChatWidget() {
                 : 'text-[#C9C1B1] hover:text-[#EEE9DF]'
             }`}
           >
-            Chat dự án
+            Trò chuyện
           </button>
           <button
             type="button"
             onClick={() => setTab('friends')}
-            className={`rounded-lg px-3 py-1 text-xs font-bold transition-colors ${
+            className={`flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-bold transition-colors ${
               tab === 'friends'
                 ? 'bg-[#FFB162] text-[#1B2632]'
                 : 'text-[#C9C1B1] hover:text-[#EEE9DF]'
             }`}
           >
-            Bạn bè ({friends.filter((f) => f.status === 'accepted').length})
+            <span>Bạn bè ({friends.filter((f) => f.status === 'accepted').length})</span>
+            {pendingIncomingCount > 0 && (
+              <span className="rounded-full bg-[#A35139] px-1.5 text-[10px] text-[#EEE9DF]">
+                {pendingIncomingCount}
+              </span>
+            )}
           </button>
         </div>
 
@@ -110,13 +125,15 @@ export default function FloatingChatWidget() {
         </button>
       </div>
 
-      {/* Tab Chat dự án */}
+      {/* Tab Trò chuyện */}
       {tab === 'chat' && (
         <div className="flex flex-col">
           {!activeTarget ? (
-            <div className="p-5 text-center text-xs text-[#C9C1B1]">
-              Chọn nút <strong>Nhắn tin</strong> trên một dự án hoặc hợp đồng để mở cuộc trò
-              chuyện theo dự án.
+            <div className="space-y-2 p-5 text-center text-xs text-[#C9C1B1]">
+              <p>
+                Chuyển sang tab <strong>Bạn bè</strong> để nhắn tin trực tiếp với bạn bè bất cứ
+                lúc nào, hoặc bấm <strong>Nhắn tin</strong> trong trang chi tiết dự án.
+              </p>
             </div>
           ) : (
             <>
@@ -124,7 +141,11 @@ export default function FloatingChatWidget() {
                 <UserAvatarBadge
                   userId={activeTarget.peerId}
                   fallbackLabel={activeTarget.peerLabel}
-                  subtitle={`Dự án #${activeTarget.projectId}`}
+                  subtitle={
+                    activeTarget.projectId != null
+                      ? `Dự án #${activeTarget.projectId}`
+                      : 'Chat trực tiếp (Bạn bè)'
+                  }
                 />
 
                 <button
@@ -135,15 +156,17 @@ export default function FloatingChatWidget() {
                     (currentRelation?.status === 'pending' && currentRelation.is_requester)
                   }
                   onClick={handleFriendBtn}
-                  className="shrink-0 rounded-lg border border-[#FFB162]/60 bg-[#1B2632] px-2.5 py-1 text-[11px] font-bold text-[#FFB162] hover:bg-[#FFB162] hover:text-[#1B2632] disabled:opacity-60"
+                  className="shrink-0 rounded-lg border border-[#FFB162]/60 bg-[#1B2632] px-2.5 py-1 text-[11px] font-bold text-[#FFB162] hover:bg-[#FFB162] hover:text-[#1B2632] disabled:cursor-default disabled:opacity-75"
                 >
-                  {currentRelation?.status === 'accepted'
-                    ? '✓ Bạn bè'
-                    : currentRelation?.status === 'pending' && currentRelation.is_requester
-                      ? 'Đã gửi lời mời'
-                      : currentRelation?.status === 'pending' && !currentRelation.is_requester
-                        ? 'Đồng ý'
-                        : '+ Kết bạn'}
+                  {friendBusyId === activeTarget.peerId
+                    ? 'Đang xử lý...'
+                    : currentRelation?.status === 'accepted'
+                      ? 'Đã kết bạn'
+                      : currentRelation?.status === 'pending' && currentRelation.is_requester
+                        ? 'Đã gửi kết bạn'
+                        : currentRelation?.status === 'pending' && !currentRelation.is_requester
+                          ? 'Đồng ý kết bạn'
+                          : '+ Kết bạn'}
                 </button>
               </div>
 
@@ -152,7 +175,7 @@ export default function FloatingChatWidget() {
                   <p className="py-8 text-center text-xs text-[#C9C1B1]">Đang tải tin nhắn...</p>
                 ) : messages.length === 0 ? (
                   <p className="py-8 text-center text-xs text-[#C9C1B1]">
-                    Chưa có tin nhắn nào. Hãy trao đổi công việc ngay tại đây!
+                    Chưa có tin nhắn nào. Hãy bắt đầu cuộc trò chuyện ngay!
                   </p>
                 ) : (
                   messages.map((m) => {
@@ -185,7 +208,7 @@ export default function FloatingChatWidget() {
                   type="text"
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
-                  placeholder="Nhắn tin trong dự án..."
+                  placeholder="Nhập tin nhắn..."
                   className="flex-1 rounded-xl border border-[#C9C1B1]/25 bg-[#1B2632] px-3 py-2 text-xs text-[#EEE9DF] placeholder-[#C9C1B1]/50 focus:border-[#FFB162] focus:outline-none"
                 />
                 <button
@@ -231,7 +254,23 @@ export default function FloatingChatWidget() {
                     onClick={() => acceptFriendRequest(rel.id)}
                     className="rounded-lg bg-[#FFB162] px-2.5 py-1 text-[11px] font-bold text-[#1B2632] hover:bg-[#EEE9DF]"
                   >
-                    Chấp nhậns
+                    Chấp nhận
+                  </button>
+                )}
+
+                {rel.status === 'accepted' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openProjectChat({
+                        projectId: null,
+                        peerId: rel.peer_id,
+                      })
+                      setTab('chat')
+                    }}
+                    className="rounded-lg border border-[#FFB162]/60 bg-[#1B2632] px-2.5 py-1 text-[11px] font-bold text-[#FFB162] hover:bg-[#FFB162] hover:text-[#1B2632]"
+                  >
+                    Nhắn tin
                   </button>
                 )}
               </div>

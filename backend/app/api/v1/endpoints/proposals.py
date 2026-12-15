@@ -6,6 +6,7 @@ from app.models.contract import Contract, ContractStatus
 from app.models.project import Project, ProjectStatus
 from app.models.proposal import Proposal, ProposalStatus
 from app.models.user import User, UserRole
+from app.models.notification import Notification
 from app.schemas.proposal import ProposalCreate, ProposalResponse
 
 router = APIRouter(tags=["Proposals"])
@@ -55,6 +56,18 @@ def create_proposal(
         status=ProposalStatus.PENDING,
     )
     db.add(proposal)
+    db.add(
+        Notification(
+            recipient_id=project.client_id,
+            title=f"Ứng tuyển mới cho \"{project.title}\"",
+            message=(
+                f"{current_user.full_name} đề xuất {payload.proposed_amount:g} "
+                f"trong {payload.estimated_days} ngày."
+            ),
+            link=f"/projects/{project.id}",
+        )
+    )
+
     db.commit()
     db.refresh(proposal)
     return proposal

@@ -53,7 +53,9 @@ alembic upgrade head          # tạo toàn bộ bảng (backend KHÔNG còn t�
 uvicorn app.main:app --reload
 ```
 
-> Mọi lệnh `alembic` phải chạy trong thư mục `backend/` để đọc đúng file `.env`.
+> Lệnh `alembic` tìm `alembic.ini` ở thư mục đang đứng. Cách đơn giản nhất là `cd backend` trước khi chạy.
+> Đứng ở thư mục gốc repo vẫn chạy được bằng `alembic -c backend/alembic.ini <lệnh>` (file `backend/.env` luôn được đọc, không phụ thuộc thư mục hiện tại).
+> Nếu gặp `No config file 'alembic.ini' found` → bạn đang không đứng trong `backend/`, hoặc chưa áp dụng commit Alembic (kiểm tra `ls backend/alembic.ini`).
 
 ## Quản lý database với Alembic
 

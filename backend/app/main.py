@@ -4,11 +4,10 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 from app.api.v1.router import api_router
 from app.core.config import settings
-from app.core.database import Base, engine, get_db
-from app.models import Contract, Milestone, Project, Proposal, Review, User  # noqa: F401
-from app.models.social import Friendship, ProjectMessage
+from app.core.database import get_db
+from app import models as _models  # noqa: F401  (đăng ký mọi model trước khi dùng)
 
-Base.metadata.create_all(bind=engine)
+# Schema do Alembic quản lý: chạy `alembic upgrade head` (xem README), KHÔNG create_all.
 
 app = FastAPI(title="Freelance Platform API", version="0.2.0")
 

@@ -104,3 +104,15 @@ def deliver_and_approve(client, ctx, milestone_id):
     )
     assert r.status_code == 200, r.text
     return client.post(f"/api/v1/milestones/{milestone_id}/approve", headers=ctx["client_h"])
+
+
+def assert_disposable_db(url: str) -> None:
+    """Chặn tai nạn: test PG có drop/reset schema nên chỉ chạy trên DB có chữ 'test' trong tên."""
+    from sqlalchemy.engine import make_url
+
+    name = make_url(url).database or ""
+    if "test" not in name.lower():
+        raise RuntimeError(
+            f"TEST_DATABASE_URL trỏ tới DB '{name}'. Test sẽ XÓA toàn bộ dữ liệu; "
+            "chỉ dùng DB riêng có chứa chữ 'test' trong tên (vd. freelance_test)."
+        )

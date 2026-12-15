@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
-from tests.conftest import add_milestone, register, setup_contract
+from tests.conftest import add_milestone, assert_disposable_db, register, setup_contract
 
 PG_URL = os.environ.get("TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not PG_URL, reason="cần TEST_DATABASE_URL (Postgres)")
@@ -30,6 +30,7 @@ def pg():
     from app.main import app as fastapi_app
     from app.models import notification, social  # noqa: F401
 
+    assert_disposable_db(PG_URL)
     engine = create_engine(PG_URL)
     Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)

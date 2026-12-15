@@ -1,4 +1,8 @@
+from decimal import Decimal
+
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from app.api.deps import get_current_user, require_roles
 from app.core.database import get_db
@@ -34,6 +38,44 @@ def _get_authorized_contract(db: Session, contract_id: int, user: User) -> Contr
             detail="Bạn không thuộc hợp đồng này",
         )
     return contract
+
+
+def _money(value) -> Decimal:
+    """Chuẩn hóa về Decimal 2 chữ số để so sánh tiền chính xác (không dùng float)."""
+    return Decimal(str(value)).quantize(Decimal("0.01"))
+
+
+def _lock_contract(db: Session, contract_id: int) -> Contract:
+    """Khóa dòng hợp đồng (SELECT ... FOR UPDATE) để tuần tự hóa mọi thay đổi
+    milestone/trạng thái của CÙNG một hợp đồng. Luôn khóa contract trước,
+    rồi mới đụng milestone, để tránh deadlock."""
+    return (
+        db.query(Contract)
+        .filter(Contract.id == contract_id)
+        .populate_existing()
+        .with_for_update()
+        .one()
+    )
+
+
+def _milestone_total(db: Session, contract_id: int) -> Decimal:
+    total = (
+        db.query(func.coalesce(func.sum(Milestone.amount), 0))
+        .filter(Milestone.contract_id == contract_id)
+        .scalar()
+    )
+    return _money(total)
+
+
+def _unapproved_count(db: Session, contract_id: int) -> int:
+    return (
+        db.query(func.count(Milestone.id))
+        .filter(
+            Milestone.contract_id == contract_id,
+            Milestone.status != MilestoneStatus.APPROVED,
+        )
+        .scalar()
+    )
 
 
 @router.get("/contracts", response_model=list[ContractResponse])
@@ -79,14 +121,17 @@ def create_milestone(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Chỉ Client mới được tạo milestone",
         )
+    # Khóa hợp đồng rồi mới đọc tổng tiền: hai request tạo milestone đồng thời
+    # không thể cùng "lọt" qua kiểm tra và làm tổng vượt agreed_amount.
+    contract = _lock_contract(db, contract.id)
     if contract.status != ContractStatus.ACTIVE:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Hợp đồng đã kết thúc, không thể thêm milestone",
         )
 
-    current_total = sum(float(m.amount) for m in contract.milestones)
-    if current_total + payload.amount > float(contract.agreed_amount) + 1e-6:
+    new_total = _milestone_total(db, contract.id) + _money(payload.amount)
+    if new_total > _money(contract.agreed_amount):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Tổng tiền milestone vượt quá giá trị hợp đồng ({contract.agreed_amount})",
@@ -122,6 +167,9 @@ def submit_milestone(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Chỉ Freelancer của hợp đồng mới được nộp milestone",
         )
+    # Khóa hợp đồng rồi đọc lại milestone để tránh nộp đè lên milestone vừa được duyệt
+    contract = _lock_contract(db, contract.id)
+    db.refresh(milestone)
     if contract.status != ContractStatus.ACTIVE:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Hợp đồng không còn hoạt động")
     if milestone.status not in (MilestoneStatus.PENDING, MilestoneStatus.SUBMITTED):
@@ -153,6 +201,14 @@ def approve_milestone(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Chỉ Client mới được duyệt milestone",
         )
+    # Khóa hợp đồng + đọc lại milestone: chống duyệt đúp, và chống tình huống hai
+    # milestone được duyệt cùng lúc nên không request nào thấy "tất cả đã approved".
+    contract = _lock_contract(db, contract.id)
+    db.refresh(milestone)
+    if contract.status != ContractStatus.ACTIVE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Hợp đồng không còn hoạt động"
+        )
     if milestone.status != MilestoneStatus.SUBMITTED:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -162,9 +218,12 @@ def approve_milestone(
     milestone.status = MilestoneStatus.APPROVED
     db.flush()
 
-    # Nếu hợp đồng có ít nhất 1 milestone và tất cả đều đã approved -> hoàn tất hợp đồng & dự án
-    all_milestones = db.query(Milestone).filter(Milestone.contract_id == contract.id).all()
-    if all_milestones and all(m.status == MilestoneStatus.APPROVED for m in all_milestones):
+    # Hợp đồng chỉ hoàn tất khi (1) mọi milestone đã approved VÀ
+    # (2) tổng milestone đúng bằng giá trị hợp đồng (agreed_amount).
+    # Tránh việc duyệt 1 milestone nhỏ mà đóng luôn cả dự án.
+    if _unapproved_count(db, contract.id) == 0 and _milestone_total(
+        db, contract.id
+    ) == _money(contract.agreed_amount):
         contract.status = ContractStatus.COMPLETED
         if contract.project:
             contract.project.status = ProjectStatus.COMPLETED
@@ -220,7 +279,15 @@ def create_review(
         comment=payload.comment.strip(),
     )
     db.add(review)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Hai request đánh giá đồng thời: unique constraint chặn bản thứ hai
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bạn đã đánh giá cho hợp đồng này rồi",
+        )
     db.refresh(review)
     return _serialize_review(db, review)
 

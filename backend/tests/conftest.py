@@ -53,3 +53,54 @@ def register(client, email, role, name="User Test"):
     assert r.status_code == 200, r.text
     data = r.json()
     return data["user"]["id"], {"Authorization": f"Bearer {data['access_token']}"}
+
+
+# ---------- helpers dùng chung cho test hợp đồng ----------
+def setup_contract(client, agreed=100, suffix=""):
+    """Tạo client, freelancer, project, proposal -> accept. Trả về dict id/headers."""
+    client_id, client_h = register(client, f"owner{suffix}@example.com", "client")
+    r = client.post(
+        "/api/v1/projects",
+        headers=client_h,
+        json={
+            "title": "Build landing page",
+            "description": "Need a responsive landing page built.",
+            "budget_min": 1,
+            "budget_max": 100000,
+        },
+    )
+    assert r.status_code == 201, r.text
+    project_id = r.json()["id"]
+    fl_id, fl_h = register(client, f"fl{suffix}@example.com", "freelancer")
+    r = client.post(
+        f"/api/v1/projects/{project_id}/proposals",
+        headers=fl_h,
+        json={"proposed_amount": agreed, "estimated_days": 5, "cover_letter": "Tôi làm được."},
+    )
+    assert r.status_code == 201, r.text
+    proposal_id = r.json()["id"]
+    r = client.post(f"/api/v1/proposals/{proposal_id}/accept", headers=client_h)
+    assert r.status_code == 200, r.text
+    contract_id = client.get("/api/v1/contracts", headers=client_h).json()[0]["id"]
+    return dict(
+        project_id=project_id, contract_id=contract_id, client_h=client_h,
+        fl_h=fl_h, client_id=client_id, fl_id=fl_id, proposal_id=proposal_id,
+    )
+
+
+def add_milestone(client, ctx, amount, title="Milestone"):
+    return client.post(
+        f"/api/v1/contracts/{ctx['contract_id']}/milestones",
+        headers=ctx["client_h"],
+        json={"title": title, "description": "", "amount": amount},
+    )
+
+
+def deliver_and_approve(client, ctx, milestone_id):
+    r = client.post(
+        f"/api/v1/milestones/{milestone_id}/submit",
+        headers=ctx["fl_h"],
+        json={"submission_note": "done!"},
+    )
+    assert r.status_code == 200, r.text
+    return client.post(f"/api/v1/milestones/{milestone_id}/approve", headers=ctx["client_h"])

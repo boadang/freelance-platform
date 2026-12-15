@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, require_roles
 from app.core.database import get_db
@@ -68,7 +69,14 @@ def create_proposal(
         )
     )
 
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Bạn đã gửi proposal cho dự án này rồi",
+        )
     db.refresh(proposal)
     return proposal
 
@@ -117,7 +125,15 @@ def accept_proposal(
     if not proposal:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy proposal")
 
-    project = db.query(Project).filter(Project.id == proposal.project_id).first()
+    # Khóa dòng project: hai lần "accept" đồng thời trên cùng dự án sẽ được xếp
+    # hàng, request sau thấy status != OPEN và bị từ chối (thay vì cùng tạo contract).
+    project = (
+        db.query(Project)
+        .filter(Project.id == proposal.project_id)
+        .populate_existing()
+        .with_for_update()
+        .first()
+    )
     if not project or project.client_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -130,6 +146,7 @@ def accept_proposal(
             detail="Dự án đã có freelancer được chọn hoặc đã đóng",
         )
 
+    db.refresh(proposal)  # đọc lại sau khi giữ khóa
     if proposal.status != ProposalStatus.PENDING:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -156,6 +173,13 @@ def accept_proposal(
         status=ContractStatus.ACTIVE,
     )
     db.add(contract)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Dự án này đã có hợp đồng",
+        )
     db.refresh(proposal)
     return proposal

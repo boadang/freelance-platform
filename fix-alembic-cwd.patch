@@ -1,0 +1,67 @@
+From 43bae10c5aee57420a7d8a3afc3dc134b1d442f7 Mon Sep 17 00:00:00 2001
+From: dev <dev@example.com>
+Date: Tue, 15 Dec 2026 11:45:12 +0000
+Subject: [PATCH] fix(alembic): resolve alembic.ini sys.path and backend/.env
+ independent of cwd
+
+---
+ README.md                  | 4 +++-
+ backend/alembic.ini        | 2 +-
+ backend/app/core/config.py | 7 ++++++-
+ 3 files changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/README.md b/README.md
+index a755057..047a8e5 100644
+--- a/README.md
++++ b/README.md
+@@ -53,7 +53,9 @@ alembic upgrade head          # tạo toàn bộ bảng (backend KHÔNG còn t
+ uvicorn app.main:app --reload
+ ```
+ 
+-> Mọi lệnh `alembic` phải chạy trong thư mục `backend/` để đọc đúng file `.env`.
++> Lệnh `alembic` tìm `alembic.ini` ở thư mục đang đứng. Cách đơn giản nhất là `cd backend` trước khi chạy.
++> Đứng ở thư mục gốc repo vẫn chạy được bằng `alembic -c backend/alembic.ini <lệnh>` (file `backend/.env` luôn được đọc, không phụ thuộc thư mục hiện tại).
++> Nếu gặp `No config file 'alembic.ini' found` → bạn đang không đứng trong `backend/`, hoặc chưa áp dụng commit Alembic (kiểm tra `ls backend/alembic.ini`).
+ 
+ ## Quản lý database với Alembic
+ 
+diff --git a/backend/alembic.ini b/backend/alembic.ini
+index a387916..77e57de 100644
+--- a/backend/alembic.ini
++++ b/backend/alembic.ini
+@@ -18,7 +18,7 @@ file_template = %%(year)d%%(month).2d%%(day).2d_%%(hour).2d%%(minute).2d_%%(rev)
+ # sys.path path, will be prepended to sys.path if present.
+ # defaults to the current working directory.  for multiple paths, the path separator
+ # is defined by "path_separator" below.
+-prepend_sys_path = .
++prepend_sys_path = %(here)s
+ 
+ 
+ # timezone to use when rendering the date within the migration file
+diff --git a/backend/app/core/config.py b/backend/app/core/config.py
+index 643f7d6..a32361f 100644
+--- a/backend/app/core/config.py
++++ b/backend/app/core/config.py
+@@ -1,5 +1,10 @@
++from pathlib import Path
++
+ from pydantic_settings import BaseSettings, SettingsConfigDict
+ 
++# backend/.env — cố định theo vị trí file này, chạy uvicorn/alembic/pytest từ đâu cũng đọc đúng
++ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
++
+ 
+ class Settings(BaseSettings):
+     PROJECT_NAME: str = "Freelance Platform API"
+@@ -17,7 +22,7 @@ class Settings(BaseSettings):
+     SMTP_FROM_NAME: str = "FreelanceHub"
+ 
+     model_config = SettingsConfigDict(
+-        env_file=".env",
++        env_file=ENV_FILE,
+         env_file_encoding="utf-8",
+         extra="ignore",
+     )
+-- 
+2.43.0
+

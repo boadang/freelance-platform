@@ -1,0 +1,492 @@
+From 4ebbfdb7afff61a3dba20764b40452fd56584b08 Mon Sep 17 00:00:00 2001
+From: dev <dev@example.com>
+Date: Tue, 15 Dec 2026 10:59:14 +0000
+Subject: [PATCH] fix: chat project authz, public profile schema,
+ featured-freelancers route/bugs
+
+---
+ backend/app/api/v1/endpoints/chat.py  |  84 ++++++++++++++-
+ backend/app/api/v1/endpoints/users.py |  54 +++++-----
+ backend/app/schemas/user.py           |  20 ++++
+ backend/tests/__init__.py             |   0
+ backend/tests/conftest.py             |  55 ++++++++++
+ backend/tests/test_users_and_chat.py  | 149 ++++++++++++++++++++++++++
+ 6 files changed, 332 insertions(+), 30 deletions(-)
+ create mode 100644 backend/tests/__init__.py
+ create mode 100644 backend/tests/conftest.py
+ create mode 100644 backend/tests/test_users_and_chat.py
+
+diff --git a/backend/app/api/v1/endpoints/chat.py b/backend/app/api/v1/endpoints/chat.py
+index 8f443c4..9314074 100644
+--- a/backend/app/api/v1/endpoints/chat.py
++++ b/backend/app/api/v1/endpoints/chat.py
+@@ -5,9 +5,10 @@ from sqlalchemy.orm import Session
+ 
+ from app.api.deps import get_current_user
+ from app.core.database import get_db
+-from app.models.project import Project
++from app.models.project import Project, ProjectStatus
++from app.models.proposal import Proposal, ProposalStatus
+ from app.models.social import Friendship, FriendshipStatus, ProjectMessage
+-from app.models.user import User
++from app.models.user import User, UserRole
+ from app.models.notification import Notification
+ 
+ router = APIRouter(prefix="/social", tags=["Social & Project Chat"])
+@@ -35,6 +36,71 @@ def _find_friendship(db: Session, user_a: int, user_b: int) -> Friendship | None
+         .first()
+     )
+ 
++def _get_project_or_404(db: Session, project_id: int) -> Project:
++    project = db.query(Project).filter(Project.id == project_id).first()
++    if not project:
++        raise HTTPException(status_code=404, detail="Không tìm thấy dự án")
++    return project
++
++
++def _assert_can_send_project_message(
++    db: Session, project: Project, sender: User, receiver: User
++) -> None:
++    """Chat theo dự án chỉ diễn ra giữa CHỦ DỰ ÁN và một FREELANCER liên quan.
++
++    Cho phép khi:
++      1. Freelancer có proposal pending/accepted trên dự án (hai chiều).
++      2. Freelancer hỏi client TRƯỚC khi ứng tuyển (dự án còn open).
++      3. Client trả lời freelancer đã nhắn cho mình trong dự án này.
++    Mọi trường hợp khác bị chặn để không lách điều kiện kết bạn của DM.
++    """
++    forbidden = HTTPException(
++        status_code=403,
++        detail="Bạn không có quyền nhắn tin trong dự án này",
++    )
++
++    if project.client_id not in (sender.id, receiver.id):
++        raise forbidden
++
++    sender_is_client = sender.id == project.client_id
++    freelancer = receiver if sender_is_client else sender
++    if freelancer.role != UserRole.FREELANCER or not freelancer.is_active:
++        raise forbidden
++
++    has_active_proposal = (
++        db.query(Proposal.id)
++        .filter(
++            Proposal.project_id == project.id,
++            Proposal.freelancer_id == freelancer.id,
++            Proposal.status.in_([ProposalStatus.PENDING, ProposalStatus.ACCEPTED]),
++        )
++        .first()
++        is not None
++    )
++    if has_active_proposal:
++        return
++
++    if not sender_is_client:
++        # Hỏi trước khi ứng tuyển: chỉ khi dự án còn nhận proposal
++        if project.status == ProjectStatus.OPEN:
++            return
++        raise forbidden
++
++    # Client chỉ được trả lời nếu freelancer đã chủ động nhắn trong dự án này
++    freelancer_started = (
++        db.query(ProjectMessage.id)
++        .filter(
++            ProjectMessage.project_id == project.id,
++            ProjectMessage.sender_id == freelancer.id,
++            ProjectMessage.receiver_id == sender.id,
++        )
++        .first()
++        is not None
++    )
++    if not freelancer_started:
++        raise forbidden
++
++
+ @router.get("/friends")
+ def list_my_friends(
+     db: Session = Depends(get_db),
+@@ -177,6 +243,12 @@ def list_project_messages(
+         # Nếu chưa là bạn bè thì mới lọc chặt theo project_id
+         if not are_friends:
+             if project_id is not None:
++                project = _get_project_or_404(db, project_id)
++                if project.client_id not in (current_user.id, peer_id):
++                    raise HTTPException(
++                        status_code=403,
++                        detail="Bạn không có quyền xem hội thoại của dự án này",
++                    )
+                 query = query.filter(ProjectMessage.project_id == project_id)
+             else:
+                 query = query.filter(ProjectMessage.project_id.is_(None))
+@@ -206,10 +278,12 @@ def send_project_message(
+     if not receiver:
+         raise HTTPException(status_code=404, detail="Không tìm thấy người nhận")
+ 
++    if not receiver.is_active:
++        raise HTTPException(status_code=404, detail="Không tìm thấy người nhận")
++
+     if payload.project_id is not None:
+-        project = db.query(Project).filter(Project.id == payload.project_id).first()
+-        if not project:
+-            raise HTTPException(status_code=404, detail="Không tìm thấy dự án")
++        project = _get_project_or_404(db, payload.project_id)
++        _assert_can_send_project_message(db, project, current_user, receiver)
+     else:
+         rel = _find_friendship(db, current_user.id, payload.receiver_id)
+         if not rel or rel.status != FriendshipStatus.ACCEPTED:
+diff --git a/backend/app/api/v1/endpoints/users.py b/backend/app/api/v1/endpoints/users.py
+index c280871..19f038c 100644
+--- a/backend/app/api/v1/endpoints/users.py
++++ b/backend/app/api/v1/endpoints/users.py
+@@ -4,15 +4,16 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
+ from sqlalchemy.orm import Session
+ 
+ from app.api.deps import get_current_user
++from app.core.database import get_db
+ from app.core.email import send_otp_email
+ from app.core.security import hash_password, verify_password
+-from app.api.deps import get_current_user, get_db
+ from app.models.password_otp import PasswordChangeOTP
+ from app.models.user import User, UserRole
+ from app.schemas.user import (
+     PasswordChangeConfirm,
+     PasswordOTPRequest,
+     UserProfileUpdate,
++    UserPublic,
+     UserResponse,
+ )
+ router = APIRouter(prefix="/users", tags=["Users"])
+@@ -151,28 +152,16 @@ def confirm_password_change(
+ 
+     return {"message": "Đổi mật khẩu thành công."}
+ 
+-@router.get("/{user_id}", response_model=UserResponse)
+-def read_user_profile(
+-    user_id: int,
+-    db: Session = Depends(get_db),
+-    _: User = Depends(get_current_user),
+-):
+-    user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
+-    if not user:
+-        raise HTTPException(
+-            status_code=status.HTTP_404_NOT_FOUND,
+-            detail="Không tìm thấy hồ sơ người dùng",
+-        )
+-    return user
+-
+ @router.get("/featured-freelancers")
+ def list_featured_freelancers(
+     limit: int = Query(default=6, ge=1, le=20),
+     db: Session = Depends(get_db),
+ ):
++    # NOTE: route này PHẢI khai báo trước "/{user_id}", nếu không FastAPI sẽ
++    # khớp "featured-freelancers" vào user_id (int) và trả 422.
+     rows = (
+         db.query(User)
+-        .filter(User.role == "freelancer")
++        .filter(User.role == UserRole.FREELANCER, User.is_active.is_(True))
+         .order_by(User.id.desc())
+         .limit(limit)
+         .all()
+@@ -182,23 +171,38 @@ def list_featured_freelancers(
+         {
+             "id": u.id,
+             "name": u.full_name or f"Freelancer #{u.id}",
+-            "role": getattr(u, "headline", None) or "Freelancer",
++            "role": u.headline or "Freelancer",
+             "rate": (
+-                f"{Number(u.hourly_rate):,.0f} / giờ"
+-                if getattr(u, "hourly_rate", None)
++                f"{float(u.hourly_rate):,.0f} / giờ"
++                if u.hourly_rate
+                 else "Thỏa thuận"
+             ),
+             "rating": "Thành viên đã xác thực",
+-            "shortDesc": getattr(u, "bio", None)
++            "shortDesc": u.bio
+             or "Sẵn sàng nhận dự án và phối hợp theo từng cột mốc rõ ràng.",
+-            "avatar": getattr(u, "avatar_url", None) or "",
++            "avatar": "",
+             "backdrop": "",
+             "skills": (
+-                [s.strip() for s in str(u.skills).split(",") if s.strip()]
+-                if getattr(u, "skills", None)
++                [sk.strip() for sk in u.skills.split(",") if sk.strip()]
++                if u.skills
+                 else ["Freelance"]
+             ),
+-            "location": getattr(u, "location", None) or "Việt Nam",
++            "location": u.location or "Việt Nam",
+         }
+         for u in rows
+-    ]
+\ No newline at end of file
++    ]
++
++
++@router.get("/{user_id}", response_model=UserPublic)
++def read_user_profile(
++    user_id: int,
++    db: Session = Depends(get_db),
++    _: User = Depends(get_current_user),
++):
++    user = db.query(User).filter(User.id == user_id, User.is_active.is_(True)).first()
++    if not user:
++        raise HTTPException(
++            status_code=status.HTTP_404_NOT_FOUND,
++            detail="Không tìm thấy hồ sơ người dùng",
++        )
++    return user
+diff --git a/backend/app/schemas/user.py b/backend/app/schemas/user.py
+index 036cd9f..54af7b4 100644
+--- a/backend/app/schemas/user.py
++++ b/backend/app/schemas/user.py
+@@ -72,6 +72,26 @@ class UserResponse(BaseModel):
+     created_at: datetime
+ 
+ 
++class UserPublic(BaseModel):
++    """Hồ sơ công khai: KHÔNG chứa email, is_active hay thông tin nhạy cảm."""
++
++    model_config = ConfigDict(from_attributes=True)
++
++    id: int
++    full_name: str
++    role: UserRole
++    headline: str = ""
++    bio: str = ""
++    location: str = ""
++    website_url: str = ""
++    skills: str = ""
++    hourly_rate: float | None = None
++    is_available: bool = True
++    company_name: str = ""
++    industry: str = ""
++    created_at: datetime
++
++
+ class TokenResponse(BaseModel):
+     access_token: str
+     token_type: str = "bearer"
+diff --git a/backend/tests/__init__.py b/backend/tests/__init__.py
+new file mode 100644
+index 0000000..e69de29
+diff --git a/backend/tests/conftest.py b/backend/tests/conftest.py
+new file mode 100644
+index 0000000..753b2e3
+--- /dev/null
++++ b/backend/tests/conftest.py
+@@ -0,0 +1,55 @@
++import os
++
++os.environ.setdefault("DATABASE_URL", "sqlite://")
++os.environ.setdefault("SECRET_KEY", "test-secret-key-for-pytest-only-0123456789")
++
++import pytest
++from fastapi.testclient import TestClient
++from sqlalchemy import create_engine
++from sqlalchemy.orm import sessionmaker
++from sqlalchemy.pool import StaticPool
++
++from app.core import database
++from app.core.database import Base, get_db
++
++
++@pytest.fixture()
++def client():
++    engine = create_engine(
++        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
++    )
++    # Import models để Base.metadata đầy đủ trước khi create_all
++    import app.models  # noqa: F401
++    from app.models import notification, social  # noqa: F401
++
++    Base.metadata.create_all(bind=engine)
++    TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False)
++
++    from app.main import app
++
++    def override_get_db():
++        db = TestingSession()
++        try:
++            yield db
++        finally:
++            db.close()
++
++    app.dependency_overrides[get_db] = override_get_db
++    with TestClient(app) as c:
++        yield c
++    app.dependency_overrides.clear()
++
++
++PASSWORD = "Str0ng!Pass"
++
++
++def register(client, email, role, name="User Test"):
++    r = client.post(
++        "/api/v1/auth/register",
++        json={"email": email, "password": PASSWORD, "full_name": name, "role": role},
++    )
++    assert r.status_code == 201, r.text
++    r = client.post("/api/v1/auth/login", json={"email": email, "password": PASSWORD})
++    assert r.status_code == 200, r.text
++    data = r.json()
++    return data["user"]["id"], {"Authorization": f"Bearer {data['access_token']}"}
+diff --git a/backend/tests/test_users_and_chat.py b/backend/tests/test_users_and_chat.py
+new file mode 100644
+index 0000000..fb5a8db
+--- /dev/null
++++ b/backend/tests/test_users_and_chat.py
+@@ -0,0 +1,149 @@
++from tests.conftest import register
++
++
++def _make_project(client, headers):
++    r = client.post(
++        "/api/v1/projects",
++        headers=headers,
++        json={
++            "title": "Build landing page",
++            "description": "Need a responsive landing page built.",
++            "budget_min": 100,
++            "budget_max": 500,
++            "skills_required": "react",
++        },
++    )
++    assert r.status_code == 201, r.text
++    return r.json()["id"]
++
++
++# ---------- #4 featured-freelancers ----------
++def test_featured_freelancers_route_not_shadowed(client):
++    _, fl_headers = register(client, "fl@example.com", "freelancer", "Free Lancer")
++    client.put(
++        "/api/v1/users/me",
++        headers=fl_headers,
++        json={"hourly_rate": 25, "skills": "react, python"},
++    )
++    r = client.get("/api/v1/users/featured-freelancers")
++    assert r.status_code == 200, r.text
++    body = r.json()
++    assert len(body) == 1
++    assert body[0]["rate"] == "25 / giờ"
++    assert body[0]["skills"] == ["react", "python"]
++
++
++def test_featured_freelancers_excludes_clients(client):
++    register(client, "c@example.com", "client")
++    assert client.get("/api/v1/users/featured-freelancers").json() == []
++
++
++# ---------- #3 PII ----------
++def test_public_profile_hides_email_and_is_active(client):
++    target_id, _ = register(client, "victim@example.com", "freelancer", "Victim")
++    _, other = register(client, "snoop@example.com", "client", "Snoop")
++    r = client.get(f"/api/v1/users/{target_id}", headers=other)
++    assert r.status_code == 200
++    body = r.json()
++    assert "email" not in body
++    assert "is_active" not in body
++    assert body["full_name"] == "Victim"
++
++
++def test_me_still_returns_email(client):
++    _, h = register(client, "me@example.com", "client")
++    assert client.get("/api/v1/users/me", headers=h).json()["email"] == "me@example.com"
++
++
++# ---------- #2 chat authz ----------
++def test_cannot_message_stranger_via_unrelated_project(client):
++    _, client_h = register(client, "owner@example.com", "client")
++    project_id = _make_project(client, client_h)
++    attacker_id, attacker_h = register(client, "attacker@example.com", "freelancer")
++    victim_id, _ = register(client, "victim2@example.com", "freelancer")
++
++    # Trước khi vá: gửi được vì chỉ cần project tồn tại. Nay phải 403.
++    r = client.post(
++        "/api/v1/social/messages",
++        headers=attacker_h,
++        json={"project_id": project_id, "receiver_id": victim_id, "content": "spam"},
++    )
++    assert r.status_code == 403, r.text
++
++
++def test_freelancer_can_ask_client_before_bidding_on_open_project(client):
++    client_id, client_h = register(client, "owner2@example.com", "client")
++    project_id = _make_project(client, client_h)
++    _, fl_h = register(client, "asker@example.com", "freelancer")
++    r = client.post(
++        "/api/v1/social/messages",
++        headers=fl_h,
++        json={"project_id": project_id, "receiver_id": client_id, "content": "Câu hỏi?"},
++    )
++    assert r.status_code == 201, r.text
++
++
++def test_client_cannot_cold_message_non_applicant(client):
++    _, client_h = register(client, "owner3@example.com", "client")
++    project_id = _make_project(client, client_h)
++    stranger_id, _ = register(client, "stranger@example.com", "freelancer")
++    r = client.post(
++        "/api/v1/social/messages",
++        headers=client_h,
++        json={"project_id": project_id, "receiver_id": stranger_id, "content": "hi"},
++    )
++    assert r.status_code == 403
++
++
++def test_client_can_reply_after_inquiry_and_chat_with_applicant(client):
++    client_id, client_h = register(client, "owner4@example.com", "client")
++    project_id = _make_project(client, client_h)
++    fl_id, fl_h = register(client, "fl4@example.com", "freelancer")
++
++    # freelancer hỏi trước -> client trả lời được
++    client.post(
++        "/api/v1/social/messages",
++        headers=fl_h,
++        json={"project_id": project_id, "receiver_id": client_id, "content": "Hỏi"},
++    )
++    r = client.post(
++        "/api/v1/social/messages",
++        headers=client_h,
++        json={"project_id": project_id, "receiver_id": fl_id, "content": "Trả lời"},
++    )
++    assert r.status_code == 201, r.text
++
++    # có proposal -> hai chiều đều OK
++    client.post(
++        f"/api/v1/projects/{project_id}/proposals",
++        headers=fl_h,
++        json={"proposed_amount": 200, "estimated_days": 5, "cover_letter": "Tôi làm được."},
++    )
++    r = client.post(
++        "/api/v1/social/messages",
++        headers=fl_h,
++        json={"project_id": project_id, "receiver_id": client_id, "content": "Ok"},
++    )
++    assert r.status_code == 201
++
++
++def test_dm_without_project_still_requires_friendship(client):
++    a_id, a_h = register(client, "a@example.com", "freelancer")
++    b_id, _ = register(client, "b@example.com", "freelancer")
++    r = client.post(
++        "/api/v1/social/messages",
++        headers=a_h,
++        json={"receiver_id": b_id, "content": "hi"},
++    )
++    assert r.status_code == 403
++
++
++def test_cannot_read_thread_of_unrelated_project(client):
++    _, client_h = register(client, "owner5@example.com", "client")
++    project_id = _make_project(client, client_h)
++    _, a_h = register(client, "x@example.com", "freelancer")
++    y_id, _ = register(client, "y@example.com", "freelancer")
++    r = client.get(
++        f"/api/v1/social/messages?project_id={project_id}&peer_id={y_id}", headers=a_h
++    )
++    assert r.status_code == 403
+-- 
+2.43.0
+

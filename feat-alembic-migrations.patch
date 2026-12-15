@@ -1,0 +1,830 @@
+From a697af57f38abc20ebf0f288d998d0c3f132b738 Mon Sep 17 00:00:00 2001
+From: dev <dev@example.com>
+Date: Tue, 15 Dec 2026 11:25:58 +0000
+Subject: [PATCH] feat: manage schema with Alembic (baseline migration, env,
+ tests, docs)
+
+---
+ README.md                                     |  59 ++++-
+ backend/alembic.ini                           | 150 +++++++++++
+ backend/alembic/README                        |   1 +
+ backend/alembic/env.py                        |  56 ++++
+ backend/alembic/script.py.mako                |  28 ++
+ ...61215_1123_b654b865d82f_baseline_schema.py | 239 ++++++++++++++++++
+ backend/app/main.py                           |   7 +-
+ backend/app/models/__init__.py                |   6 +
+ backend/requirements.txt                      |   9 +-
+ backend/tests/conftest.py                     |  12 +
+ backend/tests/test_concurrency_pg.py          |   3 +-
+ backend/tests/test_migrations.py              |  90 +++++++
+ 12 files changed, 650 insertions(+), 10 deletions(-)
+ create mode 100644 backend/alembic.ini
+ create mode 100644 backend/alembic/README
+ create mode 100644 backend/alembic/env.py
+ create mode 100644 backend/alembic/script.py.mako
+ create mode 100644 backend/alembic/versions/20261215_1123_b654b865d82f_baseline_schema.py
+ create mode 100644 backend/tests/test_migrations.py
+
+diff --git a/README.md b/README.md
+index afdd544..a755057 100644
+--- a/README.md
++++ b/README.md
+@@ -4,7 +4,7 @@ Nền tảng kết nối khách hàng (**Client**) và **Freelancer** với các
+ 
+ ## Tech Stack
+ 
+-- **Backend:** FastAPI, SQLAlchemy 2.0, Pydantic v2, PostgreSQL, PyJWT, pwdlib
++- **Backend:** FastAPI, SQLAlchemy 2.0, Alembic (migration), Pydantic v2, PostgreSQL, PyJWT, pwdlib
+ - **Frontend:** React, TypeScript, Vite, React Router, Tailwind CSS
+ - **Version Control:** Git & GitHub
+ 
+@@ -26,6 +26,9 @@ freelance-platform/
+ │   │   ├── models/
+ │   │   ├── schemas/
+ │   │   └── main.py
++│   ├── alembic/            # migration (versions/ chứa các revision)
++│   ├── alembic.ini
++│   ├── tests/
+ │   ├── .env.example
+ │   └── requirements.txt
+ ├── frontend/
+@@ -37,4 +40,56 @@ freelance-platform/
+ │   │   └── types/
+ │   └── package.json
+ ├── .gitignore
+-└── README.md
+\ No newline at end of file
++└── README.md
++
++## Chạy backend (lần đầu)
++
++```bash
++cd backend
++python -m venv .venv && source .venv/bin/activate
++pip install -r requirements.txt
++cp .env.example .env          # rồi sửa DATABASE_URL, SECRET_KEY (và SMTP_* nếu cần OTP)
++alembic upgrade head          # tạo toàn bộ bảng (backend KHÔNG còn tự create_all)
++uvicorn app.main:app --reload
++```
++
++> Mọi lệnh `alembic` phải chạy trong thư mục `backend/` để đọc đúng file `.env`.
++
++## Quản lý database với Alembic
++
++**Database đã có sẵn bảng từ phiên bản cũ (do `create_all`)** — *không* chạy `upgrade head` (sẽ lỗi "table already exists"). Thay vào đó:
++
++```bash
++alembic stamp head    # đánh dấu DB đang ở revision hiện tại, không đổi gì trong DB
++alembic check         # kỳ vọng: "No new upgrade operations detected"
++```
++
++Nếu `check` báo có khác biệt, DB của bạn cũ hơn model (vd. thiếu cột `headline`, bảng `notifications`...). Với DB dev, cách sạch nhất là xóa DB, tạo lại rồi `alembic upgrade head`. Với DB có dữ liệu cần giữ: `alembic revision --autogenerate -m "sync"`, đọc kỹ file sinh ra rồi `alembic upgrade head`.
++
++**Khi sửa model** (thêm/đổi cột, bảng, index):
++
++```bash
++alembic revision --autogenerate -m "mô tả ngắn"   # sinh file trong alembic/versions/
++# ĐỌC và chỉnh file vừa sinh, rồi:
++alembic upgrade head
++```
++
++Lưu ý khi review file autogenerate:
++- **Thêm cột `NOT NULL` vào bảng đã có dữ liệu** → phải có `server_default` (hoặc thêm cột nullable → backfill → đổi sang NOT NULL), nếu không migration sẽ lỗi trên DB có dữ liệu.
++- **Đổi tên cột/bảng** bị autogenerate hiểu thành "xóa + tạo mới" (mất dữ liệu) → sửa tay thành `op.alter_column(..., new_column_name=...)`.
++- **Thêm/xóa giá trị ENUM** của PostgreSQL không được autogenerate hỗ trợ → viết tay (`ALTER TYPE ... ADD VALUE`).
++- Luôn commit file migration cùng thay đổi model trong **cùng một PR**.
++
++Các lệnh hữu ích: `alembic current`, `alembic history`, `alembic downgrade -1`, `alembic upgrade head --sql` (xem SQL mà không chạy).
++
++## Chạy test
++
++```bash
++cd backend
++pytest -q                     # test chạy trên SQLite, không cần cài Postgres
++
++# Test khóa dòng (race condition) và migration thật cần Postgres.
++# DB phải có chữ "test" trong tên vì test sẽ XÓA toàn bộ dữ liệu của nó:
++createdb freelance_test
++TEST_DATABASE_URL=postgresql+psycopg://postgres:***@localhost:5432/freelance_test pytest -q
++```
+diff --git a/backend/alembic.ini b/backend/alembic.ini
+new file mode 100644
+index 0000000..a387916
+--- /dev/null
++++ b/backend/alembic.ini
+@@ -0,0 +1,150 @@
++# A generic, single database configuration.
++
++[alembic]
++# path to migration scripts.
++# this is typically a path given in POSIX (e.g. forward slashes)
++# format, relative to the token %(here)s which refers to the location of this
++# ini file
++script_location = %(here)s/alembic
++
++# template used to generate migration file names; The default value is %%(rev)s_%%(slug)s
++# Uncomment the line below if you want the files to be prepended with date and time
++# see https://alembic.sqlalchemy.org/en/latest/tutorial.html#editing-the-ini-file
++# for all available tokens
++file_template = %%(year)d%%(month).2d%%(day).2d_%%(hour).2d%%(minute).2d_%%(rev)s_%%(slug)s
++# Or organize into date-based subdirectories (requires recursive_version_locations = true)
++# file_template = %%(year)d/%%(month).2d/%%(day).2d_%%(hour).2d%%(minute).2d_%%(second).2d_%%(rev)s_%%(slug)s
++
++# sys.path path, will be prepended to sys.path if present.
++# defaults to the current working directory.  for multiple paths, the path separator
++# is defined by "path_separator" below.
++prepend_sys_path = .
++
++
++# timezone to use when rendering the date within the migration file
++# as well as the filename.
++# If specified, requires the tzdata library which can be installed by adding
++# `alembic[tz]` to the pip requirements.
++# string value is passed to ZoneInfo()
++# leave blank for localtime
++# timezone =
++
++# max length of characters to apply to the "slug" field
++# truncate_slug_length = 40
++
++# set to 'true' to run the environment during
++# the 'revision' command, regardless of autogenerate
++# revision_environment = false
++
++# set to 'true' to allow .pyc and .pyo files without
++# a source .py file to be detected as revisions in the
++# versions/ directory
++# sourceless = false
++
++# version location specification; This defaults
++# to <script_location>/versions.  When using multiple version
++# directories, initial revisions must be specified with --version-path.
++# The path separator used here should be the separator specified by "path_separator"
++# below.
++# version_locations = %(here)s/bar:%(here)s/bat:%(here)s/alembic/versions
++
++# path_separator; This indicates what character is used to split lists of file
++# paths, including version_locations and prepend_sys_path within configparser
++# files such as alembic.ini.
++# The default rendered in new alembic.ini files is "os", which uses os.pathsep
++# to provide os-dependent path splitting.
++#
++# Note that in order to support legacy alembic.ini files, this default does NOT
++# take place if path_separator is not present in alembic.ini.  If this
++# option is omitted entirely, fallback logic is as follows:
++#
++# 1. Parsing of the version_locations option falls back to using the legacy
++#    "version_path_separator" key, which if absent then falls back to the legacy
++#    behavior of splitting on spaces and/or commas.
++# 2. Parsing of the prepend_sys_path option falls back to the legacy
++#    behavior of splitting on spaces, commas, or colons.
++#
++# Valid values for path_separator are:
++#
++# path_separator = :
++# path_separator = ;
++# path_separator = space
++# path_separator = newline
++#
++# Use os.pathsep. Default configuration used for new projects.
++path_separator = os
++
++# set to 'true' to search source files recursively
++# in each "version_locations" directory
++# new in Alembic version 1.10
++# recursive_version_locations = false
++
++# the output encoding used when revision files
++# are written from script.py.mako
++# output_encoding = utf-8
++
++# database URL.  This is consumed by the user-maintained env.py script only.
++# other means of configuring database URLs may be customized within the env.py
++# file.
++# Để trống: env.py lấy DATABASE_URL từ app.core.config (file .env). Không commit mật khẩu vào đây.
++sqlalchemy.url =
++
++
++[post_write_hooks]
++# post_write_hooks defines scripts or Python functions that are run
++# on newly generated revision scripts.  See the documentation for further
++# detail and examples
++
++# format using "black" - use the console_scripts runner, against the "black" entrypoint
++# hooks = black
++# black.type = console_scripts
++# black.entrypoint = black
++# black.options = -l 79 REVISION_SCRIPT_FILENAME
++
++# lint with attempts to fix using "ruff" - use the module runner, against the "ruff" module
++# hooks = ruff
++# ruff.type = module
++# ruff.module = ruff
++# ruff.options = check --fix REVISION_SCRIPT_FILENAME
++
++# Alternatively, use the exec runner to execute a binary found on your PATH
++# hooks = ruff
++# ruff.type = exec
++# ruff.executable = ruff
++# ruff.options = check --fix REVISION_SCRIPT_FILENAME
++
++# Logging configuration.  This is also consumed by the user-maintained
++# env.py script only.
++[loggers]
++keys = root,sqlalchemy,alembic
++
++[handlers]
++keys = console
++
++[formatters]
++keys = generic
++
++[logger_root]
++level = WARNING
++handlers = console
++qualname =
++
++[logger_sqlalchemy]
++level = WARNING
++handlers =
++qualname = sqlalchemy.engine
++
++[logger_alembic]
++level = INFO
++handlers =
++qualname = alembic
++
++[handler_console]
++class = StreamHandler
++args = (sys.stderr,)
++level = NOTSET
++formatter = generic
++
++[formatter_generic]
++format = %(levelname)-5.5s [%(name)s] %(message)s
++datefmt = %H:%M:%S
+diff --git a/backend/alembic/README b/backend/alembic/README
+new file mode 100644
+index 0000000..98e4f9c
+--- /dev/null
++++ b/backend/alembic/README
+@@ -0,0 +1 @@
++Generic single-database configuration.
+\ No newline at end of file
+diff --git a/backend/alembic/env.py b/backend/alembic/env.py
+new file mode 100644
+index 0000000..ec769ea
+--- /dev/null
++++ b/backend/alembic/env.py
+@@ -0,0 +1,56 @@
++"""Alembic environment.
++
++URL kết nối lấy từ `settings.DATABASE_URL` (file .env), KHÔNG lưu trong alembic.ini.
++Có thể ghi đè bằng `config.set_main_option("sqlalchemy.url", ...)` (dùng trong test).
++Chạy lệnh alembic từ thư mục `backend/` để pydantic-settings đọc đúng file .env.
++"""
++from logging.config import fileConfig
++
++from alembic import context
++from sqlalchemy import create_engine, pool
++
++import app.models  # noqa: F401  (đăng ký TẤT CẢ model vào Base.metadata)
++from app.core.config import settings
++from app.core.database import Base
++
++config = context.config
++
++if config.config_file_name is not None:
++    fileConfig(config.config_file_name, disable_existing_loggers=False)
++
++target_metadata = Base.metadata
++
++
++def _get_url() -> str:
++    return config.get_main_option("sqlalchemy.url") or settings.DATABASE_URL
++
++
++def run_migrations_offline() -> None:
++    """Sinh SQL ra stdout (alembic upgrade head --sql), không cần kết nối DB."""
++    context.configure(
++        url=_get_url(),
++        target_metadata=target_metadata,
++        literal_binds=True,
++        dialect_opts={"paramstyle": "named"},
++        compare_type=True,
++    )
++    with context.begin_transaction():
++        context.run_migrations()
++
++
++def run_migrations_online() -> None:
++    connectable = create_engine(_get_url(), poolclass=pool.NullPool)
++    with connectable.connect() as connection:
++        context.configure(
++            connection=connection,
++            target_metadata=target_metadata,
++            compare_type=True,  # phát hiện đổi kiểu cột (vd. Numeric(12,2) -> Numeric(14,2))
++        )
++        with context.begin_transaction():
++            context.run_migrations()
++
++
++if context.is_offline_mode():
++    run_migrations_offline()
++else:
++    run_migrations_online()
+diff --git a/backend/alembic/script.py.mako b/backend/alembic/script.py.mako
+new file mode 100644
+index 0000000..1101630
+--- /dev/null
++++ b/backend/alembic/script.py.mako
+@@ -0,0 +1,28 @@
++"""${message}
++
++Revision ID: ${up_revision}
++Revises: ${down_revision | comma,n}
++Create Date: ${create_date}
++
++"""
++from typing import Sequence, Union
++
++from alembic import op
++import sqlalchemy as sa
++${imports if imports else ""}
++
++# revision identifiers, used by Alembic.
++revision: str = ${repr(up_revision)}
++down_revision: Union[str, Sequence[str], None] = ${repr(down_revision)}
++branch_labels: Union[str, Sequence[str], None] = ${repr(branch_labels)}
++depends_on: Union[str, Sequence[str], None] = ${repr(depends_on)}
++
++
++def upgrade() -> None:
++    """Upgrade schema."""
++    ${upgrades if upgrades else "pass"}
++
++
++def downgrade() -> None:
++    """Downgrade schema."""
++    ${downgrades if downgrades else "pass"}
+diff --git a/backend/alembic/versions/20261215_1123_b654b865d82f_baseline_schema.py b/backend/alembic/versions/20261215_1123_b654b865d82f_baseline_schema.py
+new file mode 100644
+index 0000000..62e0351
+--- /dev/null
++++ b/backend/alembic/versions/20261215_1123_b654b865d82f_baseline_schema.py
+@@ -0,0 +1,239 @@
++"""baseline schema
++
++Migration khởi tạo: tái tạo toàn bộ schema hiện tại (trước đây do Base.metadata.create_all).
++DB đã có sẵn bảng từ create_all thì KHÔNG chạy upgrade mà dùng `alembic stamp head` (xem README).
++
++Revision ID: b654b865d82f
++Revises: 
++Create Date: 2026-12-15 11:23:49.807027
++
++"""
++from typing import Sequence, Union
++
++from alembic import op
++import sqlalchemy as sa
++
++
++# revision identifiers, used by Alembic.
++revision: str = 'b654b865d82f'
++down_revision: Union[str, Sequence[str], None] = None
++branch_labels: Union[str, Sequence[str], None] = None
++depends_on: Union[str, Sequence[str], None] = None
++
++
++def upgrade() -> None:
++    """Upgrade schema."""
++    # ### commands auto generated by Alembic - please adjust! ###
++    op.create_table('users',
++    sa.Column('id', sa.Integer(), nullable=False),
++    sa.Column('email', sa.String(length=255), nullable=False),
++    sa.Column('password_hash', sa.String(length=255), nullable=False),
++    sa.Column('full_name', sa.String(length=150), nullable=False),
++    sa.Column('role', sa.Enum('CLIENT', 'FREELANCER', 'ADMIN', name='user_role'), nullable=False),
++    sa.Column('is_active', sa.Boolean(), nullable=False),
++    sa.Column('headline', sa.String(length=200), nullable=False),
++    sa.Column('bio', sa.Text(), nullable=False),
++    sa.Column('location', sa.String(length=120), nullable=False),
++    sa.Column('website_url', sa.String(length=255), nullable=False),
++    sa.Column('skills', sa.String(length=300), nullable=False),
++    sa.Column('hourly_rate', sa.Numeric(precision=10, scale=2), nullable=True),
++    sa.Column('is_available', sa.Boolean(), nullable=False),
++    sa.Column('company_name', sa.String(length=150), nullable=False),
++    sa.Column('industry', sa.String(length=120), nullable=False),
++    sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
++    sa.PrimaryKeyConstraint('id')
++    )
++    op.create_index(op.f('ix_users_email'), 'users', ['email'], unique=True)
++    op.create_index(op.f('ix_users_id'), 'users', ['id'], unique=False)
++    op.create_table('friendships',
++    sa.Column('id', sa.Integer(), nullable=False),
++    sa.Column('requester_id', sa.Integer(), nullable=False),
++    sa.Column('addressee_id', sa.Integer(), nullable=False),
++    sa.Column('status', sa.Enum('PENDING', 'ACCEPTED', 'REJECTED', name='friendship_status'), nullable=False),
++    sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
++    sa.ForeignKeyConstraint(['addressee_id'], ['users.id'], ondelete='CASCADE'),
++    sa.ForeignKeyConstraint(['requester_id'], ['users.id'], ondelete='CASCADE'),
++    sa.PrimaryKeyConstraint('id'),
++    sa.UniqueConstraint('requester_id', 'addressee_id', name='uq_friendship_pair')
++    )
++    op.create_index(op.f('ix_friendships_addressee_id'), 'friendships', ['addressee_id'], unique=False)
++    op.create_index(op.f('ix_friendships_id'), 'friendships', ['id'], unique=False)
++    op.create_index(op.f('ix_friendships_requester_id'), 'friendships', ['requester_id'], unique=False)
++    op.create_table('notifications',
++    sa.Column('id', sa.Integer(), nullable=False),
++    sa.Column('recipient_id', sa.Integer(), nullable=False),
++    sa.Column('title', sa.String(length=200), nullable=False),
++    sa.Column('message', sa.Text(), nullable=False),
++    sa.Column('link', sa.String(length=255), nullable=False),
++    sa.Column('is_read', sa.Boolean(), nullable=False),
++    sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
++    sa.ForeignKeyConstraint(['recipient_id'], ['users.id'], ondelete='CASCADE'),
++    sa.PrimaryKeyConstraint('id')
++    )
++    op.create_index(op.f('ix_notifications_id'), 'notifications', ['id'], unique=False)
++    op.create_index(op.f('ix_notifications_recipient_id'), 'notifications', ['recipient_id'], unique=False)
++    op.create_table('password_change_otps',
++    sa.Column('id', sa.Integer(), nullable=False),
++    sa.Column('user_id', sa.Integer(), nullable=False),
++    sa.Column('otp_hash', sa.String(length=255), nullable=False),
++    sa.Column('attempts', sa.Integer(), nullable=False),
++    sa.Column('is_used', sa.Boolean(), nullable=False),
++    sa.Column('expires_at', sa.DateTime(timezone=True), nullable=False),
++    sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
++    sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
++    sa.PrimaryKeyConstraint('id')
++    )
++    op.create_index(op.f('ix_password_change_otps_id'), 'password_change_otps', ['id'], unique=False)
++    op.create_index(op.f('ix_password_change_otps_user_id'), 'password_change_otps', ['user_id'], unique=False)
++    op.create_table('projects',
++    sa.Column('id', sa.Integer(), nullable=False),
++    sa.Column('client_id', sa.Integer(), nullable=False),
++    sa.Column('title', sa.String(length=200), nullable=False),
++    sa.Column('description', sa.Text(), nullable=False),
++    sa.Column('budget_min', sa.Numeric(precision=12, scale=2), nullable=False),
++    sa.Column('budget_max', sa.Numeric(precision=12, scale=2), nullable=False),
++    sa.Column('skills_required', sa.String(length=255), nullable=False),
++    sa.Column('status', sa.Enum('OPEN', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED', name='project_status'), nullable=False),
++    sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
++    sa.ForeignKeyConstraint(['client_id'], ['users.id'], ondelete='CASCADE'),
++    sa.PrimaryKeyConstraint('id')
++    )
++    op.create_index(op.f('ix_projects_client_id'), 'projects', ['client_id'], unique=False)
++    op.create_index(op.f('ix_projects_id'), 'projects', ['id'], unique=False)
++    op.create_index(op.f('ix_projects_status'), 'projects', ['status'], unique=False)
++    op.create_table('project_messages',
++    sa.Column('id', sa.Integer(), nullable=False),
++    sa.Column('project_id', sa.Integer(), nullable=True),
++    sa.Column('sender_id', sa.Integer(), nullable=False),
++    sa.Column('receiver_id', sa.Integer(), nullable=False),
++    sa.Column('content', sa.Text(), nullable=False),
++    sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
++    sa.ForeignKeyConstraint(['project_id'], ['projects.id'], ondelete='CASCADE'),
++    sa.ForeignKeyConstraint(['receiver_id'], ['users.id'], ondelete='CASCADE'),
++    sa.ForeignKeyConstraint(['sender_id'], ['users.id'], ondelete='CASCADE'),
++    sa.PrimaryKeyConstraint('id')
++    )
++    op.create_index(op.f('ix_project_messages_id'), 'project_messages', ['id'], unique=False)
++    op.create_index(op.f('ix_project_messages_project_id'), 'project_messages', ['project_id'], unique=False)
++    op.create_index(op.f('ix_project_messages_receiver_id'), 'project_messages', ['receiver_id'], unique=False)
++    op.create_index(op.f('ix_project_messages_sender_id'), 'project_messages', ['sender_id'], unique=False)
++    op.create_table('proposals',
++    sa.Column('id', sa.Integer(), nullable=False),
++    sa.Column('project_id', sa.Integer(), nullable=False),
++    sa.Column('freelancer_id', sa.Integer(), nullable=False),
++    sa.Column('proposed_amount', sa.Numeric(precision=12, scale=2), nullable=False),
++    sa.Column('estimated_days', sa.Integer(), nullable=False),
++    sa.Column('cover_letter', sa.Text(), nullable=False),
++    sa.Column('status', sa.Enum('PENDING', 'ACCEPTED', 'REJECTED', 'WITHDRAWN', name='proposal_status'), nullable=False),
++    sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
++    sa.ForeignKeyConstraint(['freelancer_id'], ['users.id'], ondelete='CASCADE'),
++    sa.ForeignKeyConstraint(['project_id'], ['projects.id'], ondelete='CASCADE'),
++    sa.PrimaryKeyConstraint('id'),
++    sa.UniqueConstraint('project_id', 'freelancer_id', name='uq_proposal_project_freelancer')
++    )
++    op.create_index(op.f('ix_proposals_freelancer_id'), 'proposals', ['freelancer_id'], unique=False)
++    op.create_index(op.f('ix_proposals_id'), 'proposals', ['id'], unique=False)
++    op.create_index(op.f('ix_proposals_project_id'), 'proposals', ['project_id'], unique=False)
++    op.create_index(op.f('ix_proposals_status'), 'proposals', ['status'], unique=False)
++    op.create_table('contracts',
++    sa.Column('id', sa.Integer(), nullable=False),
++    sa.Column('project_id', sa.Integer(), nullable=False),
++    sa.Column('proposal_id', sa.Integer(), nullable=False),
++    sa.Column('client_id', sa.Integer(), nullable=False),
++    sa.Column('freelancer_id', sa.Integer(), nullable=False),
++    sa.Column('agreed_amount', sa.Numeric(precision=12, scale=2), nullable=False),
++    sa.Column('status', sa.Enum('ACTIVE', 'COMPLETED', 'CANCELLED', name='contract_status'), nullable=False),
++    sa.Column('started_at', sa.DateTime(timezone=True), nullable=False),
++    sa.ForeignKeyConstraint(['client_id'], ['users.id'], ondelete='CASCADE'),
++    sa.ForeignKeyConstraint(['freelancer_id'], ['users.id'], ondelete='CASCADE'),
++    sa.ForeignKeyConstraint(['project_id'], ['projects.id'], ondelete='CASCADE'),
++    sa.ForeignKeyConstraint(['proposal_id'], ['proposals.id'], ondelete='CASCADE'),
++    sa.PrimaryKeyConstraint('id'),
++    sa.UniqueConstraint('project_id'),
++    sa.UniqueConstraint('proposal_id')
++    )
++    op.create_index(op.f('ix_contracts_id'), 'contracts', ['id'], unique=False)
++    op.create_table('milestones',
++    sa.Column('id', sa.Integer(), nullable=False),
++    sa.Column('contract_id', sa.Integer(), nullable=False),
++    sa.Column('title', sa.String(length=200), nullable=False),
++    sa.Column('description', sa.Text(), nullable=False),
++    sa.Column('amount', sa.Numeric(precision=12, scale=2), nullable=False),
++    sa.Column('submission_note', sa.Text(), nullable=False),
++    sa.Column('status', sa.Enum('PENDING', 'SUBMITTED', 'APPROVED', name='milestone_status'), nullable=False),
++    sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
++    sa.ForeignKeyConstraint(['contract_id'], ['contracts.id'], ondelete='CASCADE'),
++    sa.PrimaryKeyConstraint('id')
++    )
++    op.create_index(op.f('ix_milestones_contract_id'), 'milestones', ['contract_id'], unique=False)
++    op.create_index(op.f('ix_milestones_id'), 'milestones', ['id'], unique=False)
++    op.create_index(op.f('ix_milestones_status'), 'milestones', ['status'], unique=False)
++    op.create_table('reviews',
++    sa.Column('id', sa.Integer(), nullable=False),
++    sa.Column('contract_id', sa.Integer(), nullable=False),
++    sa.Column('reviewer_id', sa.Integer(), nullable=False),
++    sa.Column('reviewee_id', sa.Integer(), nullable=False),
++    sa.Column('rating', sa.Integer(), nullable=False),
++    sa.Column('comment', sa.Text(), nullable=False),
++    sa.Column('created_at', sa.DateTime(timezone=True), nullable=False),
++    sa.ForeignKeyConstraint(['contract_id'], ['contracts.id'], ondelete='CASCADE'),
++    sa.ForeignKeyConstraint(['reviewee_id'], ['users.id'], ondelete='CASCADE'),
++    sa.ForeignKeyConstraint(['reviewer_id'], ['users.id'], ondelete='CASCADE'),
++    sa.PrimaryKeyConstraint('id'),
++    sa.UniqueConstraint('contract_id', 'reviewer_id', name='uq_review_contract_reviewer')
++    )
++    op.create_index(op.f('ix_reviews_contract_id'), 'reviews', ['contract_id'], unique=False)
++    op.create_index(op.f('ix_reviews_id'), 'reviews', ['id'], unique=False)
++    op.create_index(op.f('ix_reviews_reviewee_id'), 'reviews', ['reviewee_id'], unique=False)
++    op.create_index(op.f('ix_reviews_reviewer_id'), 'reviews', ['reviewer_id'], unique=False)
++    # ### end Alembic commands ###
++
++
++def downgrade() -> None:
++    """Downgrade schema."""
++    # ### commands auto generated by Alembic - please adjust! ###
++    op.drop_index(op.f('ix_reviews_reviewer_id'), table_name='reviews')
++    op.drop_index(op.f('ix_reviews_reviewee_id'), table_name='reviews')
++    op.drop_index(op.f('ix_reviews_id'), table_name='reviews')
++    op.drop_index(op.f('ix_reviews_contract_id'), table_name='reviews')
++    op.drop_table('reviews')
++    op.drop_index(op.f('ix_milestones_status'), table_name='milestones')
++    op.drop_index(op.f('ix_milestones_id'), table_name='milestones')
++    op.drop_index(op.f('ix_milestones_contract_id'), table_name='milestones')
++    op.drop_table('milestones')
++    op.drop_index(op.f('ix_contracts_id'), table_name='contracts')
++    op.drop_table('contracts')
++    op.drop_index(op.f('ix_proposals_status'), table_name='proposals')
++    op.drop_index(op.f('ix_proposals_project_id'), table_name='proposals')
++    op.drop_index(op.f('ix_proposals_id'), table_name='proposals')
++    op.drop_index(op.f('ix_proposals_freelancer_id'), table_name='proposals')
++    op.drop_table('proposals')
++    op.drop_index(op.f('ix_project_messages_sender_id'), table_name='project_messages')
++    op.drop_index(op.f('ix_project_messages_receiver_id'), table_name='project_messages')
++    op.drop_index(op.f('ix_project_messages_project_id'), table_name='project_messages')
++    op.drop_index(op.f('ix_project_messages_id'), table_name='project_messages')
++    op.drop_table('project_messages')
++    op.drop_index(op.f('ix_projects_status'), table_name='projects')
++    op.drop_index(op.f('ix_projects_id'), table_name='projects')
++    op.drop_index(op.f('ix_projects_client_id'), table_name='projects')
++    op.drop_table('projects')
++    op.drop_index(op.f('ix_password_change_otps_user_id'), table_name='password_change_otps')
++    op.drop_index(op.f('ix_password_change_otps_id'), table_name='password_change_otps')
++    op.drop_table('password_change_otps')
++    op.drop_index(op.f('ix_notifications_recipient_id'), table_name='notifications')
++    op.drop_index(op.f('ix_notifications_id'), table_name='notifications')
++    op.drop_table('notifications')
++    op.drop_index(op.f('ix_friendships_requester_id'), table_name='friendships')
++    op.drop_index(op.f('ix_friendships_id'), table_name='friendships')
++    op.drop_index(op.f('ix_friendships_addressee_id'), table_name='friendships')
++    op.drop_table('friendships')
++    op.drop_index(op.f('ix_users_id'), table_name='users')
++    op.drop_index(op.f('ix_users_email'), table_name='users')
++    op.drop_table('users')
++    # ### end Alembic commands ###
++
++    # Autogenerate KHÔNG tự xóa kiểu ENUM của PostgreSQL -> xóa thủ công,
++    # nếu không upgrade lại sau downgrade sẽ lỗi 'type ... already exists'.
++    bind = op.get_bind()
++    for enum_name in ('contract_status', 'friendship_status', 'milestone_status', 'project_status', 'proposal_status', 'user_role'):
++        sa.Enum(name=enum_name).drop(bind, checkfirst=True)
+diff --git a/backend/app/main.py b/backend/app/main.py
+index 2fd17e0..6701ba4 100644
+--- a/backend/app/main.py
++++ b/backend/app/main.py
+@@ -4,11 +4,10 @@ from sqlalchemy import text
+ from sqlalchemy.orm import Session
+ from app.api.v1.router import api_router
+ from app.core.config import settings
+-from app.core.database import Base, engine, get_db
+-from app.models import Contract, Milestone, Project, Proposal, Review, User  # noqa: F401
+-from app.models.social import Friendship, ProjectMessage
++from app.core.database import get_db
++from app import models as _models  # noqa: F401  (đăng ký mọi model trước khi dùng)
+ 
+-Base.metadata.create_all(bind=engine)
++# Schema do Alembic quản lý: chạy `alembic upgrade head` (xem README), KHÔNG create_all.
+ 
+ app = FastAPI(title="Freelance Platform API", version="0.2.0")
+ 
+diff --git a/backend/app/models/__init__.py b/backend/app/models/__init__.py
+index 478229a..9a66763 100644
+--- a/backend/app/models/__init__.py
++++ b/backend/app/models/__init__.py
+@@ -4,7 +4,9 @@ from app.models.project import Project, ProjectStatus
+ from app.models.proposal import Proposal, ProposalStatus
+ from app.models.review import Review
+ from app.models.user import User, UserRole
++from app.models.notification import Notification
+ from app.models.password_otp import PasswordChangeOTP
++from app.models.social import Friendship, FriendshipStatus, ProjectMessage
+ 
+ __all__ = [
+     "Contract",
+@@ -19,4 +21,8 @@ __all__ = [
+     "User",
+     "UserRole",
+     "PasswordChangeOTP",
++    "Notification",
++    "Friendship",
++    "FriendshipStatus",
++    "ProjectMessage",
+ ]
+\ No newline at end of file
+diff --git a/backend/requirements.txt b/backend/requirements.txt
+index 6144972..71b4699 100644
+--- a/backend/requirements.txt
++++ b/backend/requirements.txt
+@@ -1,8 +1,9 @@
++alembic==1.20.1
+ annotated-doc==0.0.7
+ annotated-types==0.8.0
+ anyio==4.16.0
+-argon2-cffi==25.1.0
+ argon2-cffi-bindings==26.2.0
++argon2-cffi==25.1.0
+ bcrypt==5.0.0
+ cffi==2.1.1
+ click==8.5.1
+@@ -11,13 +12,15 @@ email-validator==2.4.0
+ fastapi==0.165.0
+ h11==0.16.0
+ idna==3.20
++Mako==1.4.3
++MarkupSafe==3.0.4
+ opentelemetry-api==1.45.2
+-psycopg==3.3.9
+ psycopg-binary==3.3.9
++psycopg==3.3.9
+ pwdlib==0.4.2
+ pycparser==3.12
+-pydantic==2.14.4
+ pydantic-settings==2.16.3
++pydantic==2.14.4
+ pydantic_core==2.50.5
+ PyJWT==2.15.1
+ python-dotenv==1.2.4
+diff --git a/backend/tests/conftest.py b/backend/tests/conftest.py
+index a05cd86..9b2d667 100644
+--- a/backend/tests/conftest.py
++++ b/backend/tests/conftest.py
+@@ -104,3 +104,15 @@ def deliver_and_approve(client, ctx, milestone_id):
+     )
+     assert r.status_code == 200, r.text
+     return client.post(f"/api/v1/milestones/{milestone_id}/approve", headers=ctx["client_h"])
++
++
++def assert_disposable_db(url: str) -> None:
++    """Chặn tai nạn: test PG có drop/reset schema nên chỉ chạy trên DB có chữ 'test' trong tên."""
++    from sqlalchemy.engine import make_url
++
++    name = make_url(url).database or ""
++    if "test" not in name.lower():
++        raise RuntimeError(
++            f"TEST_DATABASE_URL trỏ tới DB '{name}'. Test sẽ XÓA toàn bộ dữ liệu; "
++            "chỉ dùng DB riêng có chứa chữ 'test' trong tên (vd. freelance_test)."
++        )
+diff --git a/backend/tests/test_concurrency_pg.py b/backend/tests/test_concurrency_pg.py
+index a2f304f..defd64d 100644
+--- a/backend/tests/test_concurrency_pg.py
++++ b/backend/tests/test_concurrency_pg.py
+@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
+ from sqlalchemy import create_engine, text
+ from sqlalchemy.orm import sessionmaker
+ 
+-from tests.conftest import add_milestone, register, setup_contract
++from tests.conftest import add_milestone, assert_disposable_db, register, setup_contract
+ 
+ PG_URL = os.environ.get("TEST_DATABASE_URL")
+ pytestmark = pytest.mark.skipif(not PG_URL, reason="cần TEST_DATABASE_URL (Postgres)")
+@@ -30,6 +30,7 @@ def pg():
+     from app.main import app as fastapi_app
+     from app.models import notification, social  # noqa: F401
+ 
++    assert_disposable_db(PG_URL)
+     engine = create_engine(PG_URL)
+     Base.metadata.drop_all(bind=engine)
+     Base.metadata.create_all(bind=engine)
+diff --git a/backend/tests/test_migrations.py b/backend/tests/test_migrations.py
+new file mode 100644
+index 0000000..ba6ec48
+--- /dev/null
++++ b/backend/tests/test_migrations.py
+@@ -0,0 +1,90 @@
++"""Kiểm tra Alembic.
++
++- Nhóm "offline" chạy ở mọi nơi (không cần DB): chỉ 1 head, SQL sinh ra được.
++- Nhóm "pg" cần TEST_DATABASE_URL (Postgres, tên DB có chữ 'test'): chạy migration thật
++  và đối chiếu với model. Đây là lưới an toàn chống việc sửa model mà quên tạo migration.
++"""
++import io
++import os
++from pathlib import Path
++
++import pytest
++from alembic import command
++from alembic.autogenerate import compare_metadata
++from alembic.config import Config
++from alembic.migration import MigrationContext
++from alembic.script import ScriptDirectory
++from sqlalchemy import create_engine, inspect, text
++
++from tests.conftest import assert_disposable_db
++
++ALEMBIC_INI = Path(__file__).resolve().parent.parent / "alembic.ini"
++PG_URL = os.environ.get("TEST_DATABASE_URL")
++
++
++def _cfg(url: str | None = None, buffer=None) -> Config:
++    cfg = Config(str(ALEMBIC_INI), output_buffer=buffer)
++    if url:
++        cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
++    return cfg
++
++
++# ---------------- offline: chạy ở mọi nơi ----------------
++def test_single_migration_head():
++    heads = ScriptDirectory.from_config(_cfg()).get_heads()
++    assert len(heads) == 1, f"Có nhiều head (nhánh migration bị tách): {heads}"
++
++
++def test_offline_sql_generation_for_postgres():
++    buf = io.StringIO()
++    command.upgrade(_cfg("postgresql+psycopg://u:p@localhost/db", buf), "head", sql=True)
++    sql = buf.getvalue()
++    assert "CREATE TABLE users" in sql
++    assert "CREATE TYPE user_role" in sql
++    assert "CREATE TABLE alembic_version" in sql
++
++
++# ---------------- online: cần Postgres ----------------
++pg = pytest.mark.skipif(not PG_URL, reason="cần TEST_DATABASE_URL (Postgres)")
++
++
++@pytest.fixture()
++def clean_pg():
++    assert_disposable_db(PG_URL)
++    engine = create_engine(PG_URL)
++    with engine.begin() as c:
++        c.execute(text("DROP SCHEMA public CASCADE"))
++        c.execute(text("CREATE SCHEMA public"))
++    yield engine
++    engine.dispose()
++
++
++def _enum_count(engine) -> int:
++    with engine.connect() as c:
++        return c.execute(text("select count(*) from pg_type where typtype = 'e'")).scalar()
++
++
++@pg
++def test_upgrade_head_matches_models(clean_pg):
++    """Sau `upgrade head`, DB phải khớp Base.metadata 100% (không thiếu migration)."""
++    from app.core.database import Base
++    import app.models  # noqa: F401
++
++    command.upgrade(_cfg(PG_URL), "head")
++    with clean_pg.connect() as conn:
++        diff = compare_metadata(
++            MigrationContext.configure(conn, opts={"compare_type": True}), Base.metadata
++        )
++    assert diff == [], f"Model đã đổi nhưng chưa có migration: {diff}"
++
++
++@pg
++def test_downgrade_then_upgrade_is_clean(clean_pg):
++    """Downgrade phải dọn sạch cả ENUM, nếu không upgrade lại sẽ lỗi 'type already exists'."""
++    command.upgrade(_cfg(PG_URL), "head")
++    assert _enum_count(clean_pg) == 6
++    command.downgrade(_cfg(PG_URL), "base")
++    assert _enum_count(clean_pg) == 0
++    assert set(inspect(clean_pg).get_table_names()) <= {"alembic_version"}
++    command.upgrade(_cfg(PG_URL), "head")  # không được lỗi
++    assert "users" in inspect(clean_pg).get_table_names()
+-- 
+2.43.0
+

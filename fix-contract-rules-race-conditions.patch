@@ -1,0 +1,544 @@
+From ef8003df9dfe103df7139a3faa11d85a069cc1e1 Mon Sep 17 00:00:00 2001
+From: dev <dev@example.com>
+Date: Tue, 15 Dec 2026 11:11:58 +0000
+Subject: [PATCH] fix: contract completion rule (sum==agreed), row locking for
+ accept/milestones, complete .env.example
+
+---
+ backend/.env.example                      |  18 ++-
+ backend/app/api/v1/endpoints/contracts.py |  79 ++++++++++-
+ backend/app/api/v1/endpoints/proposals.py |  30 ++++-
+ backend/tests/conftest.py                 |  51 ++++++++
+ backend/tests/test_concurrency_pg.py      | 153 ++++++++++++++++++++++
+ backend/tests/test_contracts.py           |  72 ++++++++++
+ 6 files changed, 393 insertions(+), 10 deletions(-)
+ create mode 100644 backend/tests/test_concurrency_pg.py
+ create mode 100644 backend/tests/test_contracts.py
+
+diff --git a/backend/.env.example b/backend/.env.example
+index 2c9b8bb..24349d0 100644
+--- a/backend/.env.example
++++ b/backend/.env.example
+@@ -1,2 +1,18 @@
++# --- Database ---
+ DATABASE_URL=postgresql+psycopg://postgres:your_password@localhost:5432/freelance_db
+-CORS_ORIGINS=http://localhost:5173
+\ No newline at end of file
++
++# --- CORS (nhiều origin cách nhau bằng dấu phẩy) ---
++CORS_ORIGINS=http://localhost:5173
++
++# --- JWT (BẮT BUỘC, app sẽ không khởi động nếu thiếu) ---
++# Sinh khóa ngẫu nhiên:  python -c "import secrets; print(secrets.token_urlsafe(48))"
++SECRET_KEY=change-me-generate-a-long-random-string
++ACCESS_TOKEN_EXPIRE_MINUTES=60
++
++# --- SMTP gửi OTP đổi mật khẩu (tùy chọn; thiếu thì chức năng OTP báo lỗi) ---
++# Gmail: bật 2FA rồi tạo "App password", KHÔNG dùng mật khẩu đăng nhập Gmail.
++SMTP_HOST=smtp.gmail.com
++SMTP_PORT=587
++SMTP_USER=
++SMTP_PASSWORD=
++SMTP_FROM_NAME=FreelanceHub
+diff --git a/backend/app/api/v1/endpoints/contracts.py b/backend/app/api/v1/endpoints/contracts.py
+index 79542da..ade0abc 100644
+--- a/backend/app/api/v1/endpoints/contracts.py
++++ b/backend/app/api/v1/endpoints/contracts.py
+@@ -1,4 +1,8 @@
++from decimal import Decimal
++
+ from fastapi import APIRouter, Depends, HTTPException, status
++from sqlalchemy import func
++from sqlalchemy.exc import IntegrityError
+ from sqlalchemy.orm import Session, joinedload
+ from app.api.deps import get_current_user, require_roles
+ from app.core.database import get_db
+@@ -36,6 +40,44 @@ def _get_authorized_contract(db: Session, contract_id: int, user: User) -> Contr
+     return contract
+ 
+ 
++def _money(value) -> Decimal:
++    """Chuẩn hóa về Decimal 2 chữ số để so sánh tiền chính xác (không dùng float)."""
++    return Decimal(str(value)).quantize(Decimal("0.01"))
++
++
++def _lock_contract(db: Session, contract_id: int) -> Contract:
++    """Khóa dòng hợp đồng (SELECT ... FOR UPDATE) để tuần tự hóa mọi thay đổi
++    milestone/trạng thái của CÙNG một hợp đồng. Luôn khóa contract trước,
++    rồi mới đụng milestone, để tránh deadlock."""
++    return (
++        db.query(Contract)
++        .filter(Contract.id == contract_id)
++        .populate_existing()
++        .with_for_update()
++        .one()
++    )
++
++
++def _milestone_total(db: Session, contract_id: int) -> Decimal:
++    total = (
++        db.query(func.coalesce(func.sum(Milestone.amount), 0))
++        .filter(Milestone.contract_id == contract_id)
++        .scalar()
++    )
++    return _money(total)
++
++
++def _unapproved_count(db: Session, contract_id: int) -> int:
++    return (
++        db.query(func.count(Milestone.id))
++        .filter(
++            Milestone.contract_id == contract_id,
++            Milestone.status != MilestoneStatus.APPROVED,
++        )
++        .scalar()
++    )
++
++
+ @router.get("/contracts", response_model=list[ContractResponse])
+ def list_my_contracts(
+     db: Session = Depends(get_db),
+@@ -79,14 +121,17 @@ def create_milestone(
+             status_code=status.HTTP_403_FORBIDDEN,
+             detail="Chỉ Client mới được tạo milestone",
+         )
++    # Khóa hợp đồng rồi mới đọc tổng tiền: hai request tạo milestone đồng thời
++    # không thể cùng "lọt" qua kiểm tra và làm tổng vượt agreed_amount.
++    contract = _lock_contract(db, contract.id)
+     if contract.status != ContractStatus.ACTIVE:
+         raise HTTPException(
+             status_code=status.HTTP_400_BAD_REQUEST,
+             detail="Hợp đồng đã kết thúc, không thể thêm milestone",
+         )
+ 
+-    current_total = sum(float(m.amount) for m in contract.milestones)
+-    if current_total + payload.amount > float(contract.agreed_amount) + 1e-6:
++    new_total = _milestone_total(db, contract.id) + _money(payload.amount)
++    if new_total > _money(contract.agreed_amount):
+         raise HTTPException(
+             status_code=status.HTTP_400_BAD_REQUEST,
+             detail=f"Tổng tiền milestone vượt quá giá trị hợp đồng ({contract.agreed_amount})",
+@@ -122,6 +167,9 @@ def submit_milestone(
+             status_code=status.HTTP_403_FORBIDDEN,
+             detail="Chỉ Freelancer của hợp đồng mới được nộp milestone",
+         )
++    # Khóa hợp đồng rồi đọc lại milestone để tránh nộp đè lên milestone vừa được duyệt
++    contract = _lock_contract(db, contract.id)
++    db.refresh(milestone)
+     if contract.status != ContractStatus.ACTIVE:
+         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Hợp đồng không còn hoạt động")
+     if milestone.status not in (MilestoneStatus.PENDING, MilestoneStatus.SUBMITTED):
+@@ -153,6 +201,14 @@ def approve_milestone(
+             status_code=status.HTTP_403_FORBIDDEN,
+             detail="Chỉ Client mới được duyệt milestone",
+         )
++    # Khóa hợp đồng + đọc lại milestone: chống duyệt đúp, và chống tình huống hai
++    # milestone được duyệt cùng lúc nên không request nào thấy "tất cả đã approved".
++    contract = _lock_contract(db, contract.id)
++    db.refresh(milestone)
++    if contract.status != ContractStatus.ACTIVE:
++        raise HTTPException(
++            status_code=status.HTTP_400_BAD_REQUEST, detail="Hợp đồng không còn hoạt động"
++        )
+     if milestone.status != MilestoneStatus.SUBMITTED:
+         raise HTTPException(
+             status_code=status.HTTP_400_BAD_REQUEST,
+@@ -162,9 +218,12 @@ def approve_milestone(
+     milestone.status = MilestoneStatus.APPROVED
+     db.flush()
+ 
+-    # Nếu hợp đồng có ít nhất 1 milestone và tất cả đều đã approved -> hoàn tất hợp đồng & dự án
+-    all_milestones = db.query(Milestone).filter(Milestone.contract_id == contract.id).all()
+-    if all_milestones and all(m.status == MilestoneStatus.APPROVED for m in all_milestones):
++    # Hợp đồng chỉ hoàn tất khi (1) mọi milestone đã approved VÀ
++    # (2) tổng milestone đúng bằng giá trị hợp đồng (agreed_amount).
++    # Tránh việc duyệt 1 milestone nhỏ mà đóng luôn cả dự án.
++    if _unapproved_count(db, contract.id) == 0 and _milestone_total(
++        db, contract.id
++    ) == _money(contract.agreed_amount):
+         contract.status = ContractStatus.COMPLETED
+         if contract.project:
+             contract.project.status = ProjectStatus.COMPLETED
+@@ -220,7 +279,15 @@ def create_review(
+         comment=payload.comment.strip(),
+     )
+     db.add(review)
+-    db.commit()
++    try:
++        db.commit()
++    except IntegrityError:
++        # Hai request đánh giá đồng thời: unique constraint chặn bản thứ hai
++        db.rollback()
++        raise HTTPException(
++            status_code=status.HTTP_409_CONFLICT,
++            detail="Bạn đã đánh giá cho hợp đồng này rồi",
++        )
+     db.refresh(review)
+     return _serialize_review(db, review)
+ 
+diff --git a/backend/app/api/v1/endpoints/proposals.py b/backend/app/api/v1/endpoints/proposals.py
+index e8dabe5..fba2828 100644
+--- a/backend/app/api/v1/endpoints/proposals.py
++++ b/backend/app/api/v1/endpoints/proposals.py
+@@ -1,4 +1,5 @@
+ from fastapi import APIRouter, Depends, HTTPException, status
++from sqlalchemy.exc import IntegrityError
+ from sqlalchemy.orm import Session
+ from app.api.deps import get_current_user, require_roles
+ from app.core.database import get_db
+@@ -68,7 +69,14 @@ def create_proposal(
+         )
+     )
+ 
+-    db.commit()
++    try:
++        db.commit()
++    except IntegrityError:
++        db.rollback()
++        raise HTTPException(
++            status_code=status.HTTP_409_CONFLICT,
++            detail="Bạn đã gửi proposal cho dự án này rồi",
++        )
+     db.refresh(proposal)
+     return proposal
+ 
+@@ -117,7 +125,15 @@ def accept_proposal(
+     if not proposal:
+         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Không tìm thấy proposal")
+ 
+-    project = db.query(Project).filter(Project.id == proposal.project_id).first()
++    # Khóa dòng project: hai lần "accept" đồng thời trên cùng dự án sẽ được xếp
++    # hàng, request sau thấy status != OPEN và bị từ chối (thay vì cùng tạo contract).
++    project = (
++        db.query(Project)
++        .filter(Project.id == proposal.project_id)
++        .populate_existing()
++        .with_for_update()
++        .first()
++    )
+     if not project or project.client_id != current_user.id:
+         raise HTTPException(
+             status_code=status.HTTP_403_FORBIDDEN,
+@@ -130,6 +146,7 @@ def accept_proposal(
+             detail="Dự án đã có freelancer được chọn hoặc đã đóng",
+         )
+ 
++    db.refresh(proposal)  # đọc lại sau khi giữ khóa
+     if proposal.status != ProposalStatus.PENDING:
+         raise HTTPException(
+             status_code=status.HTTP_400_BAD_REQUEST,
+@@ -156,6 +173,13 @@ def accept_proposal(
+         status=ContractStatus.ACTIVE,
+     )
+     db.add(contract)
+-    db.commit()
++    try:
++        db.commit()
++    except IntegrityError:
++        db.rollback()
++        raise HTTPException(
++            status_code=status.HTTP_409_CONFLICT,
++            detail="Dự án này đã có hợp đồng",
++        )
+     db.refresh(proposal)
+     return proposal
+\ No newline at end of file
+diff --git a/backend/tests/conftest.py b/backend/tests/conftest.py
+index 753b2e3..a05cd86 100644
+--- a/backend/tests/conftest.py
++++ b/backend/tests/conftest.py
+@@ -53,3 +53,54 @@ def register(client, email, role, name="User Test"):
+     assert r.status_code == 200, r.text
+     data = r.json()
+     return data["user"]["id"], {"Authorization": f"Bearer {data['access_token']}"}
++
++
++# ---------- helpers dùng chung cho test hợp đồng ----------
++def setup_contract(client, agreed=100, suffix=""):
++    """Tạo client, freelancer, project, proposal -> accept. Trả về dict id/headers."""
++    client_id, client_h = register(client, f"owner{suffix}@example.com", "client")
++    r = client.post(
++        "/api/v1/projects",
++        headers=client_h,
++        json={
++            "title": "Build landing page",
++            "description": "Need a responsive landing page built.",
++            "budget_min": 1,
++            "budget_max": 100000,
++        },
++    )
++    assert r.status_code == 201, r.text
++    project_id = r.json()["id"]
++    fl_id, fl_h = register(client, f"fl{suffix}@example.com", "freelancer")
++    r = client.post(
++        f"/api/v1/projects/{project_id}/proposals",
++        headers=fl_h,
++        json={"proposed_amount": agreed, "estimated_days": 5, "cover_letter": "Tôi làm được."},
++    )
++    assert r.status_code == 201, r.text
++    proposal_id = r.json()["id"]
++    r = client.post(f"/api/v1/proposals/{proposal_id}/accept", headers=client_h)
++    assert r.status_code == 200, r.text
++    contract_id = client.get("/api/v1/contracts", headers=client_h).json()[0]["id"]
++    return dict(
++        project_id=project_id, contract_id=contract_id, client_h=client_h,
++        fl_h=fl_h, client_id=client_id, fl_id=fl_id, proposal_id=proposal_id,
++    )
++
++
++def add_milestone(client, ctx, amount, title="Milestone"):
++    return client.post(
++        f"/api/v1/contracts/{ctx['contract_id']}/milestones",
++        headers=ctx["client_h"],
++        json={"title": title, "description": "", "amount": amount},
++    )
++
++
++def deliver_and_approve(client, ctx, milestone_id):
++    r = client.post(
++        f"/api/v1/milestones/{milestone_id}/submit",
++        headers=ctx["fl_h"],
++        json={"submission_note": "done!"},
++    )
++    assert r.status_code == 200, r.text
++    return client.post(f"/api/v1/milestones/{milestone_id}/approve", headers=ctx["client_h"])
+diff --git a/backend/tests/test_concurrency_pg.py b/backend/tests/test_concurrency_pg.py
+new file mode 100644
+index 0000000..a2f304f
+--- /dev/null
++++ b/backend/tests/test_concurrency_pg.py
+@@ -0,0 +1,153 @@
++"""Test khóa dòng thật sự. Chỉ chạy khi có Postgres:
++
++    TEST_DATABASE_URL=postgresql+psycopg://user:pw@localhost:5432/freelance_test pytest tests/test_concurrency_pg.py
++
++(SQLite bỏ qua FOR UPDATE nên không kiểm chứng được.)
++
++Cách làm tất định (không phụ thuộc may rủi về thời gian): test giữ khóa dòng
++bằng một session riêng, bắn request vào, xác nhận request BỊ CHẶN chờ khóa,
++rồi nhả khóa và kiểm tra kết quả.
++"""
++import os
++import threading
++import time
++
++import pytest
++from fastapi.testclient import TestClient
++from sqlalchemy import create_engine, text
++from sqlalchemy.orm import sessionmaker
++
++from tests.conftest import add_milestone, register, setup_contract
++
++PG_URL = os.environ.get("TEST_DATABASE_URL")
++pytestmark = pytest.mark.skipif(not PG_URL, reason="cần TEST_DATABASE_URL (Postgres)")
++
++
++@pytest.fixture()
++def pg():
++    from app.core.database import Base, get_db
++    import app.models as _models  # noqa: F401
++    from app.main import app as fastapi_app
++    from app.models import notification, social  # noqa: F401
++
++    engine = create_engine(PG_URL)
++    Base.metadata.drop_all(bind=engine)
++    Base.metadata.create_all(bind=engine)
++    Session = sessionmaker(bind=engine, autoflush=False, autocommit=False)
++
++    def override():
++        db = Session()
++        try:
++            yield db
++        finally:
++            db.close()
++
++    fastapi_app.dependency_overrides[get_db] = override
++    with TestClient(fastapi_app) as c:
++        yield c, engine
++    fastapi_app.dependency_overrides.clear()
++    engine.dispose()
++
++
++def _fire(app_client_factory, method, url, headers, json=None):
++    """Chạy 1 request trong thread riêng, trả về (thread, kết quả dict)."""
++    out = {}
++
++    def run():
++        from app.main import app
++
++        with TestClient(app) as c:
++            t0 = time.time()
++            out["resp"] = getattr(c, method)(url, headers=headers, json=json)
++            out["elapsed"] = time.time() - t0
++
++    th = threading.Thread(target=run)
++    th.start()
++    return th, out
++
++
++def _hold(engine, sql):
++    """Giữ khóa FOR UPDATE trong một transaction mở."""
++    conn = engine.connect()
++    tx = conn.begin()
++    conn.execute(text(sql))
++    return conn, tx
++
++
++def test_accept_proposal_takes_project_lock_and_only_one_wins(pg):
++    client, engine = pg
++    ctx = setup_contract(client, agreed=100, suffix="a")
++    # setup đã accept proposal 1 -> tạo project mới cho kịch bản 2 proposal
++    r = client.post(
++        "/api/v1/projects", headers=ctx["client_h"],
++        json={"title": "Second project", "description": "Another project here.",
++              "budget_min": 1, "budget_max": 1000},
++    )
++    pid = r.json()["id"]
++    props = []
++    for i in range(2):
++        _, h = register(client, f"racer{i}@example.com", "freelancer")
++        props.append(client.post(
++            f"/api/v1/projects/{pid}/proposals", headers=h,
++            json={"proposed_amount": 50, "estimated_days": 3, "cover_letter": "Tôi làm được."},
++        ).json()["id"])
++
++    conn, tx = _hold(engine, f"SELECT id FROM projects WHERE id = {pid} FOR UPDATE")
++    t1, o1 = _fire(None, "post", f"/api/v1/proposals/{props[0]}/accept", ctx["client_h"])
++    t2, o2 = _fire(None, "post", f"/api/v1/proposals/{props[1]}/accept", ctx["client_h"])
++    time.sleep(1.5)
++    # Cả hai PHẢI đang bị chặn chờ khóa (bản chưa vá sẽ chạy xong ngay)
++    assert t1.is_alive() and t2.is_alive(), "accept_proposal không khóa dòng project"
++    tx.commit(); conn.close()
++    t1.join(10); t2.join(10)
++
++    codes = sorted([o1["resp"].status_code, o2["resp"].status_code])
++    assert codes == [200, 400], codes
++    with engine.connect() as c:
++        n = c.execute(text(f"SELECT count(*) FROM contracts WHERE project_id = {pid}")).scalar()
++    assert n == 1
++
++
++def test_milestone_creation_serialized_cannot_exceed_total(pg):
++    client, engine = pg
++    ctx = setup_contract(client, agreed=100, suffix="b")
++    url = f"/api/v1/contracts/{ctx['contract_id']}/milestones"
++    body = {"title": "Part", "description": "", "amount": 60}
++
++    conn, tx = _hold(engine, f"SELECT id FROM contracts WHERE id = {ctx['contract_id']} FOR UPDATE")
++    t1, o1 = _fire(None, "post", url, ctx["client_h"], body)
++    t2, o2 = _fire(None, "post", url, ctx["client_h"], body)
++    time.sleep(1.5)
++    assert t1.is_alive() and t2.is_alive(), "create_milestone không khóa dòng contract"
++    tx.commit(); conn.close()
++    t1.join(10); t2.join(10)
++
++    codes = sorted([o1["resp"].status_code, o2["resp"].status_code])
++    assert codes == [201, 400], codes  # 60 + 60 > 100: chỉ một bản được tạo
++    with engine.connect() as c:
++        total = c.execute(text(
++            f"SELECT sum(amount) FROM milestones WHERE contract_id = {ctx['contract_id']}")).scalar()
++    assert float(total) == 60.0
++
++
++def test_concurrent_approvals_still_complete_contract(pg):
++    """Hai milestone duyệt cùng lúc: hợp đồng vẫn phải được đóng (không request nào bị 'mù')."""
++    client, engine = pg
++    ctx = setup_contract(client, agreed=100, suffix="c")
++    ids = [add_milestone(client, ctx, 50).json()["id"] for _ in range(2)]
++    for i in ids:
++        r = client.post(f"/api/v1/milestones/{i}/submit", headers=ctx["fl_h"],
++                        json={"submission_note": "done!"})
++        assert r.status_code == 200
++
++    conn, tx = _hold(engine, f"SELECT id FROM contracts WHERE id = {ctx['contract_id']} FOR UPDATE")
++    ts = [_fire(None, "post", f"/api/v1/milestones/{i}/approve", ctx["client_h"]) for i in ids]
++    time.sleep(1.5)
++    assert all(t.is_alive() for t, _ in ts), "approve_milestone không khóa hợp đồng"
++    tx.commit(); conn.close()
++    for t, _ in ts:
++        t.join(10)
++    assert [o["resp"].status_code for _, o in ts] == [200, 200]
++    with engine.connect() as c:
++        st = c.execute(text(f"SELECT status FROM contracts WHERE id = {ctx['contract_id']}")).scalar()
++    assert str(st).lower().endswith("completed")
+diff --git a/backend/tests/test_contracts.py b/backend/tests/test_contracts.py
+new file mode 100644
+index 0000000..9f3c461
+--- /dev/null
++++ b/backend/tests/test_contracts.py
+@@ -0,0 +1,72 @@
++from tests.conftest import add_milestone, deliver_and_approve, setup_contract
++
++
++def _contract(client, ctx):
++    return client.get(f"/api/v1/contracts/{ctx['contract_id']}", headers=ctx["client_h"]).json()
++
++
++def _project_status(client, ctx):
++    return client.get(f"/api/v1/projects/{ctx['project_id']}", headers=ctx["client_h"]).json()["status"]
++
++
++def test_partial_milestone_does_not_complete_contract(client):
++    """Lỗi cũ: duyệt 1 milestone nhỏ (10/100) là đóng luôn cả dự án."""
++    ctx = setup_contract(client, agreed=100)
++    ms = add_milestone(client, ctx, 10).json()
++    assert deliver_and_approve(client, ctx, ms["id"]).status_code == 200
++    assert _contract(client, ctx)["status"] == "active"
++    assert _project_status(client, ctx) == "in_progress"
++
++
++def test_contract_completes_when_total_equals_agreed(client):
++    ctx = setup_contract(client, agreed=100)
++    m1 = add_milestone(client, ctx, 60).json()
++    m2 = add_milestone(client, ctx, 40).json()
++    deliver_and_approve(client, ctx, m1["id"])
++    assert _contract(client, ctx)["status"] == "active"  # mới duyệt 60/100
++    deliver_and_approve(client, ctx, m2["id"])
++    assert _contract(client, ctx)["status"] == "completed"
++    assert _project_status(client, ctx) == "completed"
++
++
++def test_decimal_amounts_sum_exactly(client):
++    """33.33 + 33.33 + 33.34 phải đúng bằng 100.00 (không lỗi làm tròn float)."""
++    ctx = setup_contract(client, agreed=100)
++    ids = [add_milestone(client, ctx, a).json()["id"] for a in (33.33, 33.33, 33.34)]
++    for i in ids:
++        assert deliver_and_approve(client, ctx, i).status_code == 200
++    assert _contract(client, ctx)["status"] == "completed"
++
++
++def test_cannot_exceed_agreed_amount(client):
++    ctx = setup_contract(client, agreed=100)
++    assert add_milestone(client, ctx, 60).status_code == 201
++    r = add_milestone(client, ctx, 50)
++    assert r.status_code == 400
++    assert add_milestone(client, ctx, 40).status_code == 201  # đủ 100 thì được
++
++
++def test_cannot_approve_twice(client):
++    ctx = setup_contract(client, agreed=100)
++    m = add_milestone(client, ctx, 50).json()
++    assert deliver_and_approve(client, ctx, m["id"]).status_code == 200
++    r = client.post(f"/api/v1/milestones/{m['id']}/approve", headers=ctx["client_h"])
++    assert r.status_code == 400
++
++
++def test_no_milestones_after_completion_and_review_flow(client):
++    ctx = setup_contract(client, agreed=100)
++    m = add_milestone(client, ctx, 100).json()
++    deliver_and_approve(client, ctx, m["id"])
++    assert add_milestone(client, ctx, 1).status_code == 400
++
++    body = {"rating": 5, "comment": "Làm rất tốt!"}
++    url = f"/api/v1/contracts/{ctx['contract_id']}/reviews"
++    assert client.post(url, headers=ctx["client_h"], json=body).status_code == 201
++    assert client.post(url, headers=ctx["client_h"], json=body).status_code == 409
++
++
++def test_second_accept_on_same_project_rejected(client):
++    ctx = setup_contract(client, agreed=100)
++    r = client.post(f"/api/v1/proposals/{ctx['proposal_id']}/accept", headers=ctx["client_h"])
++    assert r.status_code == 400
+-- 
+2.43.0
+

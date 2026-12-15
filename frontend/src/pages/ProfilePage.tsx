@@ -5,6 +5,7 @@ import StatusBadge from '../components/StatusBadge'
 import { useAuth } from '../context/AuthContext'
 import MainLayout from '../layouts/MainLayout'
 import type { Contract, Project } from '../types/marketplace'
+import FriendActionButtons from '../components/FriendActionButtons'
 
 const PROFILE_BANNER_IMAGE =
   'https://images.unsplash.com/photo-1522071820081-009f0129c71c?auto=format&fit=crop&w=1400&q=60'
@@ -519,6 +520,13 @@ export default function ProfilePage() {
                       : 'Nhà tuyển dụng / Client trên FreelanceHub')}
                 </p>
               </div>
+
+              {!isOwner && profile?.id && (
+                <FriendActionButtons
+                  targetUserId={profile.id}
+                  targetUserName={profile.full_name}
+                />
+              )}
             </div>
 
             {isOwner && (

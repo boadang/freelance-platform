@@ -1,6 +1,6 @@
 import secrets
 from datetime import datetime, timedelta, timezone
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -164,3 +164,41 @@ def read_user_profile(
             detail="Không tìm thấy hồ sơ người dùng",
         )
     return user
+
+@router.get("/featured-freelancers")
+def list_featured_freelancers(
+    limit: int = Query(default=6, ge=1, le=20),
+    db: Session = Depends(get_db),
+):
+    rows = (
+        db.query(User)
+        .filter(User.role == "freelancer")
+        .order_by(User.id.desc())
+        .limit(limit)
+        .all()
+    )
+
+    return [
+        {
+            "id": u.id,
+            "name": u.full_name or f"Freelancer #{u.id}",
+            "role": getattr(u, "headline", None) or "Freelancer",
+            "rate": (
+                f"{Number(u.hourly_rate):,.0f} / giờ"
+                if getattr(u, "hourly_rate", None)
+                else "Thỏa thuận"
+            ),
+            "rating": "Thành viên đã xác thực",
+            "shortDesc": getattr(u, "bio", None)
+            or "Sẵn sàng nhận dự án và phối hợp theo từng cột mốc rõ ràng.",
+            "avatar": getattr(u, "avatar_url", None) or "",
+            "backdrop": "",
+            "skills": (
+                [s.strip() for s in str(u.skills).split(",") if s.strip()]
+                if getattr(u, "skills", None)
+                else ["Freelance"]
+            ),
+            "location": getattr(u, "location", None) or "Việt Nam",
+        }
+        for u in rows
+    ]

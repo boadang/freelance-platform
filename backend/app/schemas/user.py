@@ -72,6 +72,26 @@ class UserResponse(BaseModel):
     created_at: datetime
 
 
+class UserPublic(BaseModel):
+    """Hồ sơ công khai: KHÔNG chứa email, is_active hay thông tin nhạy cảm."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    full_name: str
+    role: UserRole
+    headline: str = ""
+    bio: str = ""
+    location: str = ""
+    website_url: str = ""
+    skills: str = ""
+    hourly_rate: float | None = None
+    is_available: bool = True
+    company_name: str = ""
+    industry: str = ""
+    created_at: datetime
+
+
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"

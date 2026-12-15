@@ -5,9 +5,10 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
 from app.core.database import get_db
-from app.models.project import Project
+from app.models.project import Project, ProjectStatus
+from app.models.proposal import Proposal, ProposalStatus
 from app.models.social import Friendship, FriendshipStatus, ProjectMessage
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.models.notification import Notification
 
 router = APIRouter(prefix="/social", tags=["Social & Project Chat"])
@@ -34,6 +35,71 @@ def _find_friendship(db: Session, user_a: int, user_b: int) -> Friendship | None
         )
         .first()
     )
+
+def _get_project_or_404(db: Session, project_id: int) -> Project:
+    project = db.query(Project).filter(Project.id == project_id).first()
+    if not project:
+        raise HTTPException(status_code=404, detail="Không tìm thấy dự án")
+    return project
+
+
+def _assert_can_send_project_message(
+    db: Session, project: Project, sender: User, receiver: User
+) -> None:
+    """Chat theo dự án chỉ diễn ra giữa CHỦ DỰ ÁN và một FREELANCER liên quan.
+
+    Cho phép khi:
+      1. Freelancer có proposal pending/accepted trên dự án (hai chiều).
+      2. Freelancer hỏi client TRƯỚC khi ứng tuyển (dự án còn open).
+      3. Client trả lời freelancer đã nhắn cho mình trong dự án này.
+    Mọi trường hợp khác bị chặn để không lách điều kiện kết bạn của DM.
+    """
+    forbidden = HTTPException(
+        status_code=403,
+        detail="Bạn không có quyền nhắn tin trong dự án này",
+    )
+
+    if project.client_id not in (sender.id, receiver.id):
+        raise forbidden
+
+    sender_is_client = sender.id == project.client_id
+    freelancer = receiver if sender_is_client else sender
+    if freelancer.role != UserRole.FREELANCER or not freelancer.is_active:
+        raise forbidden
+
+    has_active_proposal = (
+        db.query(Proposal.id)
+        .filter(
+            Proposal.project_id == project.id,
+            Proposal.freelancer_id == freelancer.id,
+            Proposal.status.in_([ProposalStatus.PENDING, ProposalStatus.ACCEPTED]),
+        )
+        .first()
+        is not None
+    )
+    if has_active_proposal:
+        return
+
+    if not sender_is_client:
+        # Hỏi trước khi ứng tuyển: chỉ khi dự án còn nhận proposal
+        if project.status == ProjectStatus.OPEN:
+            return
+        raise forbidden
+
+    # Client chỉ được trả lời nếu freelancer đã chủ động nhắn trong dự án này
+    freelancer_started = (
+        db.query(ProjectMessage.id)
+        .filter(
+            ProjectMessage.project_id == project.id,
+            ProjectMessage.sender_id == freelancer.id,
+            ProjectMessage.receiver_id == sender.id,
+        )
+        .first()
+        is not None
+    )
+    if not freelancer_started:
+        raise forbidden
+
 
 @router.get("/friends")
 def list_my_friends(
@@ -177,6 +243,12 @@ def list_project_messages(
         # Nếu chưa là bạn bè thì mới lọc chặt theo project_id
         if not are_friends:
             if project_id is not None:
+                project = _get_project_or_404(db, project_id)
+                if project.client_id not in (current_user.id, peer_id):
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Bạn không có quyền xem hội thoại của dự án này",
+                    )
                 query = query.filter(ProjectMessage.project_id == project_id)
             else:
                 query = query.filter(ProjectMessage.project_id.is_(None))
@@ -206,10 +278,12 @@ def send_project_message(
     if not receiver:
         raise HTTPException(status_code=404, detail="Không tìm thấy người nhận")
 
+    if not receiver.is_active:
+        raise HTTPException(status_code=404, detail="Không tìm thấy người nhận")
+
     if payload.project_id is not None:
-        project = db.query(Project).filter(Project.id == payload.project_id).first()
-        if not project:
-            raise HTTPException(status_code=404, detail="Không tìm thấy dự án")
+        project = _get_project_or_404(db, payload.project_id)
+        _assert_can_send_project_message(db, project, current_user, receiver)
     else:
         rel = _find_friendship(db, current_user.id, payload.receiver_id)
         if not rel or rel.status != FriendshipStatus.ACCEPTED:

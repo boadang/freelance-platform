@@ -4,15 +4,16 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
+from app.core.database import get_db
 from app.core.email import send_otp_email
 from app.core.security import hash_password, verify_password
-from app.api.deps import get_current_user, get_db
 from app.models.password_otp import PasswordChangeOTP
 from app.models.user import User, UserRole
 from app.schemas.user import (
     PasswordChangeConfirm,
     PasswordOTPRequest,
     UserProfileUpdate,
+    UserPublic,
     UserResponse,
 )
 router = APIRouter(prefix="/users", tags=["Users"])
@@ -151,7 +152,48 @@ def confirm_password_change(
 
     return {"message": "Đổi mật khẩu thành công."}
 
-@router.get("/{user_id}", response_model=UserResponse)
+@router.get("/featured-freelancers")
+def list_featured_freelancers(
+    limit: int = Query(default=6, ge=1, le=20),
+    db: Session = Depends(get_db),
+):
+    # NOTE: route này PHẢI khai báo trước "/{user_id}", nếu không FastAPI sẽ
+    # khớp "featured-freelancers" vào user_id (int) và trả 422.
+    rows = (
+        db.query(User)
+        .filter(User.role == UserRole.FREELANCER, User.is_active.is_(True))
+        .order_by(User.id.desc())
+        .limit(limit)
+        .all()
+    )
+
+    return [
+        {
+            "id": u.id,
+            "name": u.full_name or f"Freelancer #{u.id}",
+            "role": u.headline or "Freelancer",
+            "rate": (
+                f"{float(u.hourly_rate):,.0f} / giờ"
+                if u.hourly_rate
+                else "Thỏa thuận"
+            ),
+            "rating": "Thành viên đã xác thực",
+            "shortDesc": u.bio
+            or "Sẵn sàng nhận dự án và phối hợp theo từng cột mốc rõ ràng.",
+            "avatar": "",
+            "backdrop": "",
+            "skills": (
+                [sk.strip() for sk in u.skills.split(",") if sk.strip()]
+                if u.skills
+                else ["Freelance"]
+            ),
+            "location": u.location or "Việt Nam",
+        }
+        for u in rows
+    ]
+
+
+@router.get("/{user_id}", response_model=UserPublic)
 def read_user_profile(
     user_id: int,
     db: Session = Depends(get_db),
@@ -164,41 +206,3 @@ def read_user_profile(
             detail="Không tìm thấy hồ sơ người dùng",
         )
     return user
-
-@router.get("/featured-freelancers")
-def list_featured_freelancers(
-    limit: int = Query(default=6, ge=1, le=20),
-    db: Session = Depends(get_db),
-):
-    rows = (
-        db.query(User)
-        .filter(User.role == "freelancer")
-        .order_by(User.id.desc())
-        .limit(limit)
-        .all()
-    )
-
-    return [
-        {
-            "id": u.id,
-            "name": u.full_name or f"Freelancer #{u.id}",
-            "role": getattr(u, "headline", None) or "Freelancer",
-            "rate": (
-                f"{Number(u.hourly_rate):,.0f} / giờ"
-                if getattr(u, "hourly_rate", None)
-                else "Thỏa thuận"
-            ),
-            "rating": "Thành viên đã xác thực",
-            "shortDesc": getattr(u, "bio", None)
-            or "Sẵn sàng nhận dự án và phối hợp theo từng cột mốc rõ ràng.",
-            "avatar": getattr(u, "avatar_url", None) or "",
-            "backdrop": "",
-            "skills": (
-                [s.strip() for s in str(u.skills).split(",") if s.strip()]
-                if getattr(u, "skills", None)
-                else ["Freelance"]
-            ),
-            "location": getattr(u, "location", None) or "Việt Nam",
-        }
-        for u in rows
-    ]

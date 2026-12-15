@@ -185,6 +185,11 @@ export default function FloatingChatWidget() {
                         key={m.id}
                         className={`flex flex-col ${mine ? 'items-end' : 'items-start'}`}
                       >
+                        {m.project_id != null && (
+                          <span className="mb-0.5 px-1 text-[10px] text-[#C9C1B1]/75">
+                            Dự án #{m.project_id}
+                          </span>
+                        )}
                         <div
                           className={`max-w-[82%] rounded-2xl px-3 py-2 text-xs leading-relaxed ${
                             mine

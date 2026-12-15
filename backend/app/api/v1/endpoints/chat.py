@@ -157,24 +157,29 @@ def list_project_messages(
 ):
     query = db.query(ProjectMessage)
 
-    if project_id is not None:
-        query = query.filter(ProjectMessage.project_id == project_id)
-    else:
-        query = query.filter(ProjectMessage.project_id.is_(None))
-
-    if peer_id:
-        query = query.filter(
-            or_(
-                and_(
-                    ProjectMessage.sender_id == current_user.id,
-                    ProjectMessage.receiver_id == peer_id,
-                ),
-                and_(
-                    ProjectMessage.sender_id == peer_id,
-                    ProjectMessage.receiver_id == current_user.id,
-                ),
-            )
+    if peer_id is not None:
+        pair_filter = or_(
+            and_(
+                ProjectMessage.sender_id == current_user.id,
+                ProjectMessage.receiver_id == peer_id,
+            ),
+            and_(
+                ProjectMessage.sender_id == peer_id,
+                ProjectMessage.receiver_id == current_user.id,
+            ),
         )
+        query = query.filter(pair_filter)
+
+        # Kiểm tra xem hai người đã là bạn bè chưa
+        rel = _find_friendship(db, current_user.id, peer_id)
+        are_friends = bool(rel and rel.status == FriendshipStatus.ACCEPTED)
+
+        # Nếu chưa là bạn bè thì mới lọc chặt theo project_id
+        if not are_friends:
+            if project_id is not None:
+                query = query.filter(ProjectMessage.project_id == project_id)
+            else:
+                query = query.filter(ProjectMessage.project_id.is_(None))
     else:
         query = query.filter(
             or_(
@@ -182,6 +187,9 @@ def list_project_messages(
                 ProjectMessage.receiver_id == current_user.id,
             )
         )
+        if project_id is not None:
+            query = query.filter(ProjectMessage.project_id == project_id)
+
     return query.order_by(ProjectMessage.created_at.asc()).all()
 
 

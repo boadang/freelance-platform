@@ -327,6 +327,19 @@ export default function ContractsPage() {
                                   Ghi chú nộp: {ms.submission_note}
                                 </p>
                               )}
+
+
+                              {ms.status === 'approved' && ms.transaction_code && (
+
+                                <p className="pt-1 text-xs font-semibold text-emerald-300">
+
+                                  ✓ Đã thanh toán · Mã GD: {ms.transaction_code}
+
+                                  {ms.payment_method === 'momo_sandbox' ? ' (MoMo sandbox)' : ms.payment_method === 'manual' ? ' (ngoài hệ thống)' : ''}
+
+                                </p>
+
+                              )}
                             </div>
 
                             {user.role === 'freelancer' &&

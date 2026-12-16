@@ -152,3 +152,26 @@ def test_concurrent_approvals_still_complete_contract(pg):
     with engine.connect() as c:
         st = c.execute(text(f"SELECT status FROM contracts WHERE id = {ctx['contract_id']}")).scalar()
     assert str(st).lower().endswith("completed")
+
+
+def test_double_pay_same_milestone_creates_single_payment(pg):
+    """Hai request /pay đồng thời cho cùng milestone: chỉ MỘT thành công, chỉ MỘT bản ghi payment."""
+    client, engine = pg
+    ctx = setup_contract(client, agreed=100, suffix="d")
+    mid = add_milestone(client, ctx, 100).json()["id"]
+    assert client.post(f"/api/v1/milestones/{mid}/submit", headers=ctx["fl_h"],
+                       json={"submission_note": "done!"}).status_code == 200
+
+    conn, tx = _hold(engine, f"SELECT id FROM contracts WHERE id = {ctx['contract_id']} FOR UPDATE")
+    ts = [_fire(None, "post", f"/api/v1/milestones/{mid}/pay", ctx["client_h"]) for _ in range(2)]
+    time.sleep(1.5)
+    assert all(t.is_alive() for t, _ in ts), "pay_milestone không khóa hợp đồng"
+    tx.commit(); conn.close()
+    for t, _ in ts:
+        t.join(10)
+
+    codes = sorted(o["resp"].status_code for _, o in ts)
+    assert codes == [200, 400], codes
+    with engine.connect() as c:
+        n = c.execute(text(f"SELECT count(*) FROM payments WHERE milestone_id = {mid}")).scalar()
+    assert n == 1

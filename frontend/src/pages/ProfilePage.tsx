@@ -453,7 +453,6 @@ export default function ProfilePage() {
     svgH,
     padX,
     padTop,
-    innerW,
     innerH,
     maxVal,
     toCoord,

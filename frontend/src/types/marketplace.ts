@@ -2,6 +2,8 @@ export type ProjectStatus = 'open' | 'in_progress' | 'completed' | 'cancelled'
 export type ProposalStatus = 'pending' | 'accepted' | 'rejected' | 'withdrawn'
 export type ContractStatus = 'active' | 'completed' | 'cancelled'
 export type MilestoneStatus = 'pending' | 'submitted' | 'approved'
+export type PaymentMethod = 'momo_sandbox' | 'manual'
+export type PaymentStatus = 'pending' | 'succeeded' | 'failed'
 
 export interface Project {
   id: number
@@ -35,6 +37,29 @@ export interface Milestone {
   submission_note: string
   status: MilestoneStatus
   created_at: string
+  // Biên lai, chỉ có sau khi milestone được thanh toán/duyệt
+  transaction_code?: string | null
+  paid_at?: string | null
+  payment_method?: PaymentMethod | null
+}
+
+export interface Payment {
+  id: number
+  contract_id: number
+  milestone_id: number
+  payer_id: number
+  payee_id: number
+  amount: number
+  method: PaymentMethod
+  status: PaymentStatus
+  transaction_code: string
+  paid_at: string | null
+}
+
+export interface PaymentResult {
+  payment: Payment
+  milestone: Milestone
+  contract_status: ContractStatus
 }
 
 export interface Contract {

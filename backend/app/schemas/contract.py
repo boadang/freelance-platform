@@ -2,6 +2,7 @@ from datetime import datetime
 from pydantic import BaseModel, ConfigDict, Field
 from app.models.contract import ContractStatus
 from app.models.milestone import MilestoneStatus
+from app.models.payment import PaymentMethod, PaymentStatus
 
 
 class MilestoneCreate(BaseModel):
@@ -25,6 +26,33 @@ class MilestoneResponse(BaseModel):
     submission_note: str
     status: MilestoneStatus
     created_at: datetime
+    # Biên lai: chỉ có giá trị sau khi milestone đã được thanh toán/duyệt
+    transaction_code: str | None = None
+    paid_at: datetime | None = None
+    payment_method: PaymentMethod | None = None
+
+
+class PaymentResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    contract_id: int
+    milestone_id: int
+    payer_id: int
+    payee_id: int
+    amount: float
+    method: PaymentMethod
+    status: PaymentStatus
+    transaction_code: str
+    paid_at: datetime | None = None
+
+
+class PaymentResult(BaseModel):
+    """Kết quả của POST /milestones/{id}/pay."""
+
+    payment: PaymentResponse
+    milestone: MilestoneResponse
+    contract_status: ContractStatus
 
 
 class ContractResponse(BaseModel):

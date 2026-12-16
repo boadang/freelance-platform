@@ -4,7 +4,7 @@ import { apiRequest } from '../api/client'
 import StatusBadge from '../components/StatusBadge'
 import { useAuth } from '../context/AuthContext'
 import MainLayout from '../layouts/MainLayout'
-import type { Contract, Milestone } from '../types/marketplace'
+import type { Contract, Milestone, PaymentResult } from '../types/marketplace'
 
 interface PaymentLocationState {
   contract?: Contract
@@ -40,6 +40,7 @@ export default function MoMoPaymentPage() {
   const [payerPhone, setPayerPhone] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [paidSuccess, setPaidSuccess] = useState(false)
+  const [receipt, setReceipt] = useState<PaymentResult | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const parsedContractId = Number(contractId)
@@ -102,12 +103,14 @@ export default function MoMoPaymentPage() {
     setSubmitting(true)
 
     try {
-      await apiRequest(
-        `/milestones/${milestone.id}/approve`,
+      // Server tự lấy số tiền từ milestone và sinh mã giao dịch; client không gửi gì cả
+      const result = await apiRequest<PaymentResult>(
+        `/milestones/${milestone.id}/pay`,
         { method: 'POST' },
         token
       )
-      setMilestone((prev) => (prev ? { ...prev, status: 'approved' } : prev))
+      setReceipt(result)
+      setMilestone(result.milestone)
       setPaidSuccess(true)
     } catch (err) {
       setError(
@@ -120,7 +123,8 @@ export default function MoMoPaymentPage() {
     }
   }
 
-  const orderCode = `MOMO-CT${parsedContractId || 0}-MS${parsedMilestoneId || 0}`
+  // Mã ĐƠN để hiển thị trước khi thanh toán. Mã GIAO DỊCH thật do server cấp sau khi trả tiền.
+  const orderCode = `CT${parsedContractId || 0}-MS${parsedMilestoneId || 0}`
 
   return (
     <MainLayout>
@@ -134,7 +138,7 @@ export default function MoMoPaymentPage() {
                   MoMo Dev Test / Sandbox
                 </span>
                 <span className="text-xs font-semibold text-[#C9C1B1]">
-                  Mã giao dịch: <strong className="text-[#EEE9DF]">{orderCode}</strong>
+                  Mã đơn: <strong className="text-[#EEE9DF]">{orderCode}</strong>
                 </span>
               </div>
               <h1 className="text-2xl font-extrabold tracking-tight text-[#EEE9DF] sm:text-3xl">
@@ -185,11 +189,39 @@ export default function MoMoPaymentPage() {
             <h2 className="text-2xl font-extrabold text-[#EEE9DF]">
               Đã hoàn tất thanh toán cho &ldquo;{milestone.title}&rdquo;
             </h2>
+            <div className="space-y-2.5 rounded-2xl border border-[#C9C1B1]/20 bg-[#1B2632]/80 p-4 text-xs sm:text-sm">
+              <div className="flex items-center justify-between">
+                <span className="text-[#C9C1B1]">Số tiền</span>
+                <strong className="text-lg text-[#FFB162]">
+                  {Number(receipt?.payment.amount ?? milestone.amount).toLocaleString()}
+                </strong>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[#C9C1B1]">Mã giao dịch</span>
+                <strong className="break-all text-right text-[#EEE9DF]">
+                  {receipt?.payment.transaction_code ?? '—'}
+                </strong>
+              </div>
+              {receipt?.payment.paid_at && (
+                <div className="flex items-center justify-between">
+                  <span className="text-[#C9C1B1]">Thời gian</span>
+                  <strong className="text-[#EEE9DF]">
+                    {new Date(receipt.payment.paid_at).toLocaleString()}
+                  </strong>
+                </div>
+              )}
+              <div className="flex items-center justify-between">
+                <span className="text-[#C9C1B1]">Trạng thái cột mốc</span>
+                <strong className="text-emerald-300">approved</strong>
+              </div>
+            </div>
             <p className="text-xs text-[#C9C1B1] sm:text-sm">
-              Số tiền <strong className="text-[#FFB162]">{Number(milestone.amount).toLocaleString()}</strong>{' '}
-              đã được ghi nhận qua luồng MoMo Dev Test và cột mốc đã chuyển sang trạng thái{' '}
-              <strong className="text-emerald-300">approved</strong>. Nếu đây là cột mốc cuối cùng,
-              hợp đồng và dự án sẽ tự động chuyển sang hoàn tất.
+              {receipt?.contract_status === 'completed'
+                ? 'Đây là cột mốc cuối cùng: hợp đồng và dự án đã chuyển sang hoàn tất.'
+                : 'Hợp đồng và dự án sẽ hoàn tất khi mọi cột mốc được thanh toán đủ giá trị hợp đồng.'}
+            </p>
+            <p className="rounded-xl border border-[#FFB162]/30 bg-[#FFB162]/10 px-3.5 py-2 text-xs font-semibold text-[#FFB162]">
+              Giao dịch mô phỏng (sandbox): hệ thống ghi nhận thanh toán nhưng không có tiền thật được chuyển.
             </p>
             <div className="flex flex-wrap gap-3 pt-2">
               <button

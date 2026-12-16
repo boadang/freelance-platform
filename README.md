@@ -95,3 +95,27 @@ pytest -q                     # test chạy trên SQLite, không cần cài Post
 createdb freelance_test
 TEST_DATABASE_URL=postgresql+psycopg://postgres:***@localhost:5432/freelance_test pytest -q
 ```
+
+## Thanh toán milestone (MoMo sandbox mô phỏng)
+
+> **Đây là luồng mô phỏng: hệ thống ghi nhận thanh toán nhưng KHÔNG có tiền thật được chuyển.**
+> Giao diện luôn ghi rõ "MoMo Dev Test / Sandbox" và "Giao dịch mô phỏng".
+
+| Endpoint | Ai gọi | Tác dụng |
+|---|---|---|
+| `POST /api/v1/milestones/{id}/pay` | Client của hợp đồng | Thanh toán (mô phỏng MoMo) và duyệt milestone. Không nhận body: **số tiền lấy từ DB, mã giao dịch do server sinh** (`MOMO-SBX-YYYYMMDD-XXXXXXXX`). |
+| `POST /api/v1/milestones/{id}/approve` | Client của hợp đồng | Duyệt khi đã thanh toán **ngoài hệ thống**; ghi nhận `method=manual`, mã `MANUAL-...`. |
+| `GET /api/v1/contracts/{id}/payments` | Client hoặc Freelancer của hợp đồng | Lịch sử thanh toán của hợp đồng. |
+
+Đảm bảo của hệ thống:
+- Mọi milestone `approved` đều có **đúng một** bản ghi trong bảng `payments` (ràng buộc `UNIQUE(milestone_id)`); không có cách duyệt mà không để lại biên lai.
+- Hai request thanh toán đồng thời cho cùng milestone: chỉ một thành công (khóa dòng hợp đồng), request còn lại nhận 400.
+- Client không thể tự đặt số tiền hay mã giao dịch.
+- Hợp đồng chỉ `completed` khi mọi milestone đã thanh toán **và** tổng bằng giá trị hợp đồng.
+- Bảng `payments` dùng `ON DELETE RESTRICT`: không thể xóa hợp đồng/milestone/user làm mất lịch sử thanh toán.
+- Migration backfill: milestone đã `approved` từ trước được gắn payment `method=manual`, mã `LEGACY-<id>`.
+
+**Khi tích hợp MoMo thật** (cần tài khoản merchant: `partnerCode`, `accessKey`, `secretKey`), thay thế ở `pay_milestone`:
+1. Tạo payment ở trạng thái `pending`, gọi API tạo đơn của MoMo (ký HMAC-SHA256), trả `payUrl` cho frontend.
+2. Nhận IPN/webhook từ MoMo, **xác thực chữ ký**, rồi mới chuyển payment sang `succeeded` và duyệt milestone (dùng lại `_settle_milestone`).
+3. Enum `payment_status` đã có sẵn `pending`/`failed` cho luồng này.

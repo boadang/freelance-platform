@@ -35,3 +35,17 @@ class Milestone(Base):
     )
 
     contract = relationship("Contract", backref="milestones")
+    payment = relationship("Payment", back_populates="milestone", uselist=False)
+
+    # Các thuộc tính này để MilestoneResponse (from_attributes) hiển thị biên lai
+    @property
+    def transaction_code(self) -> str | None:
+        return self.payment.transaction_code if self.payment else None
+
+    @property
+    def paid_at(self):
+        return self.payment.paid_at if self.payment else None
+
+    @property
+    def payment_method(self):
+        return self.payment.method if self.payment else None
